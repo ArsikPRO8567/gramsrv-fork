@@ -251,7 +251,7 @@ func (r *Router) channelStarsRevenueStats(ctx context.Context, channelID int64, 
 		return tdesktop.StarsRevenueStats(ton), nil
 	}
 	var balance int64
-	var series []int64
+	var series revenueSeries
 	var err error
 	if ton {
 		balance, err = ledger.ChannelTonBalance(ctx, channelID)
@@ -269,12 +269,14 @@ func (r *Router) channelStarsRevenueStats(ctx context.Context, channelID int64, 
 	if err != nil {
 		return nil, internalErr()
 	}
-	return revenueStatsPayload(balance, series, startDay, ton), nil
+	// Канальный overall = баланс: у канального леджера нет отдельного API
+	// валовых поступлений, окно графика для небольшой выручки совпадает с ним.
+	return revenueStatsPayload(balance, balance, series, startDay, ton), nil
 }
 
 func (r *Router) personalStarsRevenueStats(ctx context.Context, ownerUserID int64, startDay int64, ton bool) (*tg.PaymentsStarsRevenueStats, error) {
 	var balance int64
-	var series []int64
+	var series revenueSeries
 	var err error
 	if ton {
 		if r.deps.Gifts == nil {
@@ -299,7 +301,28 @@ func (r *Router) personalStarsRevenueStats(ctx context.Context, ownerUserID int6
 	if err != nil {
 		return nil, internalErr()
 	}
-	return revenueStatsPayload(balance, series, startDay, ton), nil
+	// Раунд 47 (восстановлено в раунде 54): overall_revenue — валовые поступления
+	// за всё время; сторы без TotalReceived отдают 0 и overallAmount поднимает
+	// его до баланса.
+	var overall int64
+	if ton {
+		if reader, ok := any(r.deps.Gifts).(interface {
+			TonTotalReceived(ctx context.Context, userID int64) (int64, error)
+		}); ok {
+			if total, terr := reader.TonTotalReceived(ctx, ownerUserID); terr == nil {
+				overall = total
+			}
+		}
+		return revenueStatsPayload(balance, overall, series, startDay, ton), nil
+	}
+	if reader, ok := any(r.deps.Stars).(interface {
+		TotalReceived(ctx context.Context, userID int64) (int64, error)
+	}); ok {
+		if total, terr := reader.TotalReceived(ctx, ownerUserID); terr == nil {
+			overall = total
+		}
+	}
+	return revenueStatsPayload(balance, overall, series, startDay, ton), nil
 }
 
 type channelGiftLedgerReader interface {
@@ -350,7 +373,10 @@ func (r *Router) onPaymentsGetStarsStatus(ctx context.Context, req *tg.PaymentsG
 		if r.deps.Gifts == nil {
 			return emptyStarsStatus(&tg.StarsTonAmount{}), nil
 		}
-		balance, err := r.deps.Gifts.TonBalance(ctx, userID)
+		// Раунд 48 (восстановлено в раунде 54): леджер читается по ВЛАДЕЛЬЦУ
+		// пира (owner.ID), а не по вызывающему: бот-пир разрешён владельцу,
+		// и баланс бота должен читаться из леджера бота. Для self равны.
+		balance, err := r.deps.Gifts.TonBalance(ctx, owner.ID)
 		if err != nil {
 			return nil, internalErr()
 		}
@@ -359,7 +385,7 @@ func (r *Router) onPaymentsGetStarsStatus(ctx context.Context, req *tg.PaymentsG
 	if r.deps.Stars == nil {
 		return emptyStarsStatus(&tg.StarsAmount{}), nil
 	}
-	bal, err := r.deps.Stars.GetBalance(ctx, userID)
+	bal, err := r.deps.Stars.GetBalance(ctx, owner.ID)
 	if err != nil {
 		return nil, starsErr(err)
 	}
@@ -444,7 +470,7 @@ func (r *Router) onPaymentsGetStarsTransactions(ctx context.Context, req *tg.Pay
 		if r.deps.Gifts == nil {
 			return emptyStarsStatus(&tg.StarsTonAmount{}), nil
 		}
-		page, err := r.deps.Gifts.TonTransactions(ctx, userID, query)
+		page, err := r.deps.Gifts.TonTransactions(ctx, owner.ID, query)
 		if err != nil {
 			return nil, internalErr()
 		}
@@ -467,7 +493,7 @@ func (r *Router) onPaymentsGetStarsTransactions(ctx context.Context, req *tg.Pay
 	if r.deps.Stars == nil {
 		return emptyStarsStatus(&tg.StarsAmount{}), nil
 	}
-	page, err := r.deps.Stars.ListTransactions(ctx, userID, query)
+	page, err := r.deps.Stars.ListTransactions(ctx, owner.ID, query)
 	if err != nil {
 		return nil, starsErr(err)
 	}
@@ -540,11 +566,11 @@ func (r *Router) onPaymentsGetStarsTransactionsByID(ctx context.Context, req *tg
 		if r.deps.Gifts == nil {
 			return emptyStarsStatus(&tg.StarsTonAmount{}), nil
 		}
-		txns, err := r.deps.Gifts.TonTransactionsByID(ctx, userID, ids)
+		txns, err := r.deps.Gifts.TonTransactionsByID(ctx, owner.ID, ids)
 		if err != nil {
 			return nil, internalErr()
 		}
-		balance, err := r.deps.Gifts.TonBalance(ctx, userID)
+		balance, err := r.deps.Gifts.TonBalance(ctx, owner.ID)
 		if err != nil {
 			return nil, internalErr()
 		}
@@ -553,11 +579,11 @@ func (r *Router) onPaymentsGetStarsTransactionsByID(ctx context.Context, req *tg
 	if r.deps.Stars == nil {
 		return emptyStarsStatus(&tg.StarsAmount{}), nil
 	}
-	txns, err := r.deps.Stars.ListTransactionsByID(ctx, userID, ids)
+	txns, err := r.deps.Stars.ListTransactionsByID(ctx, owner.ID, ids)
 	if err != nil {
 		return nil, starsErr(err)
 	}
-	balance, err := r.deps.Stars.GetBalance(ctx, userID)
+	balance, err := r.deps.Stars.GetBalance(ctx, owner.ID)
 	if err != nil {
 		return nil, starsErr(err)
 	}
@@ -660,6 +686,24 @@ func (r *Router) starGiftLedgerOwnerForPeer(ctx context.Context, input tg.InputP
 	}
 	if owner.Type == domain.PeerTypeUser {
 		if owner.ID != userID {
+			// Раунд 47 (вкладки балансов) разрешал Stars/TON экран БОТА
+			// любому запрашивающему; раунд 48 (приватность баланса бота):
+			// реальные числа видит только ВЛАДЕЛЕЦ бота (OwnsBot) —
+			// сторонние аккаунты получают PEER_ID_INVALID, как и для
+			// чужих обычных пользователей. Раунд 54: ветка восстановлена —
+			// переписывание payments.go в «server fixes 12» свело её к
+			// безусловному PEER_ID_INVALID, и владелец терял доступ к
+			// вкладке баланса собственного бота.
+			if r.deps.Users != nil {
+				if target, found, err := r.deps.Users.ByID(ctx, userID, owner.ID); err == nil && found && target.Bot {
+					if r.deps.Bots != nil {
+						if owns, err := r.deps.Bots.OwnsBot(ctx, userID, owner.ID); err == nil && owns {
+							return userID, owner, nil
+						}
+					}
+					return 0, domain.Peer{}, peerIDInvalidErr()
+				}
+			}
 			return 0, domain.Peer{}, peerIDInvalidErr()
 		}
 		return userID, owner, nil
@@ -818,6 +862,19 @@ func tgStarsTransactions(in []domain.StarsTransaction, payloads starsGiftPayload
 		if t.Refunded {
 			item.Refund = true
 		}
+		// Раунд 47 (задача ④): статусные флаги «В обработке»/«Ошибка»
+		// (stars_transactions.processing/failed) проецируются в
+		// starsTransaction.pending (flags.4) / .failed (flags.6) — официальный
+		// Android-клиент подписывает строку истории « — В обработке»/« — Ошибка»
+		// (StarsPending/StarsFailed) именно по этим флагам. Флаги независимы
+		// от направления суммы (как refund). Раунд 54: блок восстановлен —
+		// перепись «server fixes 12» его утратила.
+		if t.Processing {
+			item.Pending = true
+		}
+		if t.Failed {
+			item.Failed = true
+		}
 		if t.Title != "" {
 			item.SetTitle(t.Title)
 		}
@@ -896,6 +953,14 @@ func tgTonTransactions(in []domain.TonTransaction, payloads starsGiftPayloads) [
 		if t.Refunded {
 			item.Refund = true
 		}
+		// Раунд 47 (задача ④): те же статусные флаги в TON-проекции
+		// (восстановлено в раунде 54).
+		if t.Processing {
+			item.Pending = true
+		}
+		if t.Failed {
+			item.Failed = true
+		}
 		if t.Title != "" {
 			item.SetTitle(t.Title)
 		}
@@ -951,8 +1016,36 @@ func tgStarsTransactionPeer(t domain.StarsTransaction) tg.StarsTransactionPeerCl
 	switch t.Reason {
 	case domain.StarsReasonGrant, domain.StarsReasonTopup:
 		return &tg.StarsTransactionPeerFragment{}
-	case domain.StarsReasonPremium:
+	// Раунд 31: каналы приобретения пополнения — официальный клиент локализует
+	// начисление по типу peer (магазин приложения / бот / Fragment).
+	// Раунд 54: ветки восстановлены — переписывание payments.go в «server fixes 12»
+	// случайно затёрло маппинг, из-за чего пополнения App Store / Google Play
+	// / PremiumBot и рекламные начисления рендерились как Unsupported.
+	case domain.StarsReasonTopupAppStore:
+		return &tg.StarsTransactionPeerAppStore{}
+	case domain.StarsReasonTopupPlayMarket:
+		return &tg.StarsTransactionPeerPlayMarket{}
+	case domain.StarsReasonTopupBot:
 		return &tg.StarsTransactionPeerPremiumBot{}
+	case domain.StarsReasonPremium:
+		// Раунд 45 (документация Telegram: starsTransactionPeer — «recipient for
+		// outgoing transactions», premium_gift_months — «payment for a gifted
+		// Telegram Premium subscription»). Подаренная подписка: peer = получатель
+		// подарка (premium_recipient_user_id) — только так клиент рисует
+		// «Gifted Premium {N} months to {peer}». Само-покупка через @premiumbot:
+		// peer = starsTransactionPeerPremiumBot (конструктор описывает транзакции,
+		// совершённые через @PremiumBot).
+		if t.RecipientUserID > 0 {
+			if p := tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: t.RecipientUserID}); p != nil {
+				return &tg.StarsTransactionPeer{Peer: p}
+			}
+		}
+		return &tg.StarsTransactionPeerPremiumBot{}
+	case domain.StarsReasonAds:
+		// «Реклама»: официальный сервер показывает доходы/расходы рекламной
+		// платформы с peer-меткой starsTransactionPeerAds — клиент рисует
+		// рекламную строку без упоминания конкретного пира.
+		return &tg.StarsTransactionPeerAds{}
 	}
 	if t.Peer.Type != "" && t.Peer.ID != 0 {
 		if p := tgPeer(t.Peer); p != nil {

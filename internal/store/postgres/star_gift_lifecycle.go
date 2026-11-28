@@ -2814,7 +2814,7 @@ func (s *StarGiftLifecycleStore) TonTransactions(ctx context.Context, userID int
         }
         where, order, args := starsTransactionQueryParts("user_id", "amount_nanoton", userID, query)
         rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),user_id,COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false) FROM ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
+amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'') FROM ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
         if err != nil {
                 return domain.TonTransactionPage{}, err
         }
@@ -2824,7 +2824,7 @@ amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,f
                 var item domain.TonTransaction
                 var peerType string
                 if err := rows.Scan(&item.ID, &item.TransactionID, &item.UserID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed); err != nil {
+                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
                         return domain.TonTransactionPage{}, err
                 }
                 item.Peer.Type = domain.PeerType(peerType)
@@ -2852,7 +2852,7 @@ func (s *StarGiftLifecycleStore) TonTransactionsByID(ctx context.Context, userID
                 return nil, nil
         }
         rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),user_id,COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false) FROM ton_transactions WHERE user_id=$1 AND transaction_id = ANY($2)`, userID, ids)
+amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'') FROM ton_transactions WHERE user_id=$1 AND transaction_id = ANY($2)`, userID, ids)
         if err != nil {
                 return nil, err
         }
@@ -2862,7 +2862,7 @@ amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,f
                 var item domain.TonTransaction
                 var peerType string
                 if err := rows.Scan(&item.ID, &item.TransactionID, &item.UserID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed); err != nil {
+                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
                         return nil, err
                 }
                 item.Peer.Type = domain.PeerType(peerType)
@@ -2902,7 +2902,7 @@ func (s *StarGiftLifecycleStore) ChannelStarsTransactions(ctx context.Context, c
         }
         where, order, args := starsTransactionQueryParts("channel_id", "amount", channelID, query)
         rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),amount,date,reason,
-refunded,COALESCE(gift_id,0),gift_is_unique,COALESCE(processing,false),COALESCE(failed,false)
+refunded,COALESCE(gift_id,0),gift_is_unique,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
 FROM channel_stars_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
         if err != nil {
                 return domain.StarsTransactionPage{}, err
@@ -2913,7 +2913,7 @@ FROM channel_stars_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`,
                 var item domain.StarsTransaction
                 var peerType string
                 if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.Amount, &item.Date, &item.Reason,
-                        &item.Refunded, &item.GiftID, &item.GiftIsUnique, &item.Processing, &item.Failed); err != nil {
+                        &item.Refunded, &item.GiftID, &item.GiftIsUnique, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
                         return domain.StarsTransactionPage{}, err
                 }
                 item.Peer.Type = domain.PeerType(peerType)
@@ -2939,7 +2939,7 @@ func (s *StarGiftLifecycleStore) ChannelStarsTransactionsByID(ctx context.Contex
                 return nil, nil
         }
         rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),amount,date,reason,
-refunded,COALESCE(gift_id,0),gift_is_unique,COALESCE(processing,false),COALESCE(failed,false)
+refunded,COALESCE(gift_id,0),gift_is_unique,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
 FROM channel_stars_transactions WHERE channel_id=$1 AND transaction_id = ANY($2)`, channelID, ids)
         if err != nil {
                 return nil, err
@@ -2967,7 +2967,7 @@ func (s *StarGiftLifecycleStore) ChannelTonTransactions(ctx context.Context, cha
         }
         where, order, args := starsTransactionQueryParts("channel_id", "amount_nanoton", channelID, query)
         rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false)
+amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
 FROM channel_ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
         if err != nil {
                 return domain.TonTransactionPage{}, err
@@ -2978,7 +2978,7 @@ FROM channel_ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, a
                 var item domain.TonTransaction
                 var peerType string
                 if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed); err != nil {
+                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
                         return domain.TonTransactionPage{}, err
                 }
                 item.Peer.Type = domain.PeerType(peerType)
@@ -3004,7 +3004,7 @@ func (s *StarGiftLifecycleStore) ChannelTonTransactionsByID(ctx context.Context,
                 return nil, nil
         }
         rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false)
+amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
 FROM channel_ton_transactions WHERE channel_id=$1 AND transaction_id = ANY($2)`, channelID, ids)
         if err != nil {
                 return nil, err
@@ -3015,7 +3015,7 @@ FROM channel_ton_transactions WHERE channel_id=$1 AND transaction_id = ANY($2)`,
                 var item domain.TonTransaction
                 var peerType string
                 if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed); err != nil {
+                        &item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
                         return nil, err
                 }
                 item.Peer.Type = domain.PeerType(peerType)
@@ -3041,7 +3041,7 @@ func scanStarsTransactionsByID(rows pgx.Rows, ids []string) ([]domain.StarsTrans
                 var item domain.StarsTransaction
                 var peerType string
                 if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.Amount, &item.Date, &item.Reason,
-                        &item.Refunded, &item.GiftID, &item.GiftIsUnique, &item.Processing, &item.Failed); err != nil {
+                        &item.Refunded, &item.GiftID, &item.GiftIsUnique, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
                         return nil, err
                 }
                 item.Peer.Type = domain.PeerType(peerType)
@@ -3057,6 +3057,96 @@ func scanStarsTransactionsByID(rows pgx.Rows, ids []string) ([]domain.StarsTrans
                 }
         }
         return out, nil
+}
+
+// insertAdminLedgerTxnText 写一条带 title/description（раунд 54，админ-комментарий
+// транзакции）的用户流水 (ton_transactions; колонка суммы — amount_nanoton)。
+func insertAdminLedgerTxnText(ctx context.Context, tx pgx.Tx, ownerID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) error {
+        transactionID := domain.NewStarsTransactionID(true)
+        _, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,peer_type,peer_id,date,transaction_id,title,description)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, ownerID, amount, string(reason), nullableStarGiftPeerType(peer),
+                nullableStarGiftPeerID(peer), date, transactionID, title, desc)
+        return err
+}
+
+// adminLedgerTable — сводка целевой таблицы леджера для adminCreditChannelLedger.
+type adminLedgerTable struct {
+        name        string
+        ownerColumn string
+        ton         bool
+}
+
+// AdminCreditTon (раунд 54) — административная выдача TON в пользовательский
+// леджер: ensure-грант (ленивая инициализация баланса) + кредит + строка
+// ton_transactions с опциональным комментарием. Атомарно одной транзакцией.
+func (s *StarGiftLifecycleStore) AdminCreditTon(ctx context.Context, userID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        if userID <= 0 || amount <= 0 {
+                return 0, domain.ErrStarsInvalidAmount
+        }
+        var balance int64
+        err := withTx(ctx, s.db, "admin credit ton", func(tx pgx.Tx) error {
+                if _, err := s.ensureTonGrantTx(ctx, tx, userID, date); err != nil {
+                        return err
+                }
+                if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
+WHERE user_id=$1 RETURNING balance_nanoton`, userID, amount).Scan(&balance); err != nil {
+                        return err
+                }
+                return insertAdminLedgerTxnText(ctx, tx, userID, amount, reason, peer, date, title, desc)
+        })
+        if err != nil {
+                return 0, err
+        }
+        return balance, nil
+}
+
+// AdminCreditChannelStars (раунд 54) — выдача звёзд в канальный/групповой
+// леджер (channel_stars_balances + channel_stars_transactions). Actor в
+// транзакции — системный аккаунт 777000: колонка NOT NULL, а выдача не
+// привязана к учётке администратора, выполнявшего команду.
+func (s *StarGiftLifecycleStore) AdminCreditChannelStars(ctx context.Context, channelID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        return s.adminCreditChannelLedger(ctx, adminLedgerTable{name: "channel_stars_transactions", ownerColumn: "channel_id"},
+                "channel_stars_balances", "balance", false, channelID, amount, reason, peer, date, title, desc)
+}
+
+// AdminCreditChannelTon (раунд 54) — TON-аналог по channel_ton_* таблицам
+// (баланс в нанотонах).
+func (s *StarGiftLifecycleStore) AdminCreditChannelTon(ctx context.Context, channelID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        return s.adminCreditChannelLedger(ctx, adminLedgerTable{name: "channel_ton_transactions", ownerColumn: "channel_id", ton: true},
+                "channel_ton_balances", "balance_nanoton", true, channelID, amount, reason, peer, date, title, desc)
+}
+
+func (s *StarGiftLifecycleStore) adminCreditChannelLedger(ctx context.Context, table adminLedgerTable,
+        balanceTable, balanceColumn string, ton bool, channelID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        if channelID <= 0 || amount <= 0 {
+                return 0, domain.ErrStarsInvalidAmount
+        }
+        var balance int64
+        err := withTx(ctx, s.db, "admin credit channel ledger", func(tx pgx.Tx) error {
+                if err := tx.QueryRow(ctx, `INSERT INTO `+balanceTable+`(`+table.ownerColumn+`,`+balanceColumn+`) VALUES($1,$2)
+ON CONFLICT(`+table.ownerColumn+`) DO UPDATE SET `+balanceColumn+`=`+balanceTable+`.`+balanceColumn+`+EXCLUDED.`+balanceColumn+`,updated_at=now()
+RETURNING `+balanceColumn, channelID, amount).Scan(&balance); err != nil {
+                        return err
+                }
+                transactionID := domain.NewStarsTransactionID(ton)
+                amountColumn := "amount"
+                if ton {
+                        amountColumn = "amount_nanoton"
+                }
+                _, err := tx.Exec(ctx, `INSERT INTO `+table.name+`(`+table.ownerColumn+`,actor_user_id,`+amountColumn+`,reason,peer_type,peer_id,date,transaction_id,title,description)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, channelID, domain.OfficialSystemUserID, amount, string(reason),
+                        string(peer.Type), peer.ID, date, transactionID, title, desc)
+                return err
+        })
+        if err != nil {
+                return 0, err
+        }
+        return balance, nil
 }
 
 func lifecycleCommandRandomID(parts ...any) int64 {

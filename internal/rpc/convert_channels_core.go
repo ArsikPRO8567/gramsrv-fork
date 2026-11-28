@@ -347,6 +347,30 @@ func tgChannelMessageAction(action domain.ChannelMessageAction) tg.MessageAction
                 return nil
         case domain.ChannelActionSuggestedPostRefund:
                 return &tg.MessageActionSuggestedPostRefund{PayerInitiated: action.SuggestedPostPayerInitiated}
+        case domain.ChannelActionGiftStars:
+                // messageActionGiftStars в чате канала/мегагруппы (раунд 54):
+                // зачисление звёзд админ-выдачей от системного отправителя 777000.
+                gift := action.GiftStars
+                if gift == nil || gift.Currency == "" || gift.Amount <= 0 || gift.Stars <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                out := &tg.MessageActionGiftStars{Currency: gift.Currency, Amount: gift.Amount, Stars: gift.Stars}
+                if gift.TransactionID != "" {
+                        out.SetTransactionID(gift.TransactionID)
+                }
+                return out
+        case domain.ChannelActionGiftTon:
+                // messageActionGiftTon#a8a3c699 (раунд 54): зачисление TON админ-выдачей.
+                gift := action.GiftTon
+                if gift == nil || gift.CryptoCurrency == "" || gift.CryptoAmount <= 0 || gift.Currency == "" || gift.Amount <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                out := &tg.MessageActionGiftTon{Currency: gift.Currency, Amount: gift.Amount,
+                        CryptoCurrency: gift.CryptoCurrency, CryptoAmount: gift.CryptoAmount}
+                if gift.TransactionID != "" {
+                        out.SetTransactionID(gift.TransactionID)
+                }
+                return out
         default:
                 return nil
         }

@@ -4,6 +4,7 @@ import (
         "context"
         "fmt"
         "strings"
+        "time"
 
         "github.com/iamxvbaba/td/tg"
 
@@ -24,7 +25,11 @@ import (
 //               признак чужой палитры. Звёздный график клиент перекрашивает в
 //               key_statisticChartLine_golden принудительно, поэтому цвет в JSON
 //               там косметический;
-//      names:   {"y0": ...} — имя линии в тултипе;
+//      names:   {"y0": ...} — имя линии в тултипе. Раунд 54: "Revenue" — официальный
+//               клиент собирает подпись строки тултипа как «%s in Stars»/
+//               «%s in TON» (ChartInXTR/ChartInTON), поэтому "Stars"/"TON" давали
+//               дубли «Stars in Stars»/«TON in TON»; "Revenue" даёт осмысленную
+//               подпись «Revenue in Stars» без дублей локализации.
 //      yTickFormatter / yTooltipFormatter: строка, содержащая "TON" (или валюту
 //               звёзд) — включает денежные форматтеры оси и тултипа; без неё
 //               клиент печатает «сырые» int64.
@@ -60,11 +65,10 @@ func revenueStatsStartDay(nowUnix int64) int64 {
 func revenueStatsGraph(series []int64, startDay int64, ton bool) *tg.StatsGraph {
         color := "gold#f5a623"
         formatter := "XTR"
-        name := "Stars"
+        name := "Revenue"
         if ton {
                 color = "blue#54bbf1"
                 formatter = "TON"
-                name = "TON"
         }
         var b strings.Builder
         b.WriteString(`{"columns":[["x"`)
@@ -89,26 +93,82 @@ func revenueStatsGraph(series []int64, startDay int64, ton bool) *tg.StatsGraph 
         return &tg.StatsGraph{JSON: tg.DataJSON{Data: b.String()}}
 }
 
-// revenueStatsPayload собирает итоговый payments.starsRevenueStats: статус с
-// балансами нужного типа (starsAmount против starsTonAmount — по этому типу
-// клиент тоже отличает валюту) и ненулевой график. WithdrawalEnabled остаётся
-// снятым: внешней выплаты нет, балансы приравнены к пожизненной выручке.
-func revenueStatsPayload(balance int64, series []int64, startDay int64, ton bool) *tg.PaymentsStarsRevenueStats {
-        var amount tg.StarsAmountClass = &tg.StarsAmount{Amount: balance}
+// revenueStatsTopHoursGraph строит почасовой график «Ad impressions»
+// (top_hours_graph из payments.starsRevenueStats). Контракт проверен по клиенту:
+// x — часы 0..23 шагом 1 (ChartData при timeStep==1 рендерит подписи
+// "%02d:00"), значения — целые суммы; formatter'ы не задаются — ось печатает
+// числа как есть, тултип показывает имя линии. Без этого графика клиент не
+// рисует секцию «Ad impressions» на вкладке монетизации канала и в BotStarsActivity
+// (TON-режим): createViewData(nil) возвращает null и секция не добавляется.
+func revenueStatsTopHoursGraph(hourly []int64) *tg.StatsGraph {
+        if len(hourly) != 24 {
+                hourly = make([]int64, 24)
+        }
+        var b strings.Builder
+        b.WriteString(`{"columns":[["x"`)
+        for hour := 0; hour < 24; hour++ {
+                fmt.Fprintf(&b, ",%d", hour)
+        }
+        b.WriteString(`],["y0"`)
+        for _, v := range hourly {
+                fmt.Fprintf(&b, ",%d", v)
+        }
+        b.WriteString(`]],"names":{"y0":"Impressions"},"colors":{"y0":"blue#54bbf1"}}`)
+        return &tg.StatsGraph{JSON: tg.DataJSON{Data: b.String()}}
+}
+
+// revenueStatsPayload собирает итоговый payments.starsRevenueStats. Семантика
+// статуса — по раунду 47 (восстановлено в раунде 54: перепись «server fixes 12»
+// приравняла все три поля к балансу):
+//   - CurrentBalance — текущий баланс леджера нужного типа (starsAmount против
+//     starsTonAmount — по этому типу клиент тоже отличает валюту);
+//   - OverallRevenue — валовые поступления за всё время («Всего поступлений»);
+//   - AvailableBalance — 0: внешней выплаты нет (WithdrawalEnabled снят).
+// Для ton=true дополнительно отдаётся top_hours_graph («Ad impressions») —
+// без него клиент не рисует почасовую секцию (ChannelMonetizationLayout /
+// BotStarsActivity TYPE_TON).
+func revenueStatsPayload(balance int64, overall int64, series revenueSeries, startDay int64, ton bool) *tg.PaymentsStarsRevenueStats {
+        amount := tg.StarsAmountClass(&tg.StarsAmount{Amount: balance})
+        available := tg.StarsAmountClass(&tg.StarsAmount{})
         usdRate := revenueStatsStarsUsdRate
         if ton {
                 amount = &tg.StarsTonAmount{Amount: balance}
+                available = &tg.StarsTonAmount{}
                 usdRate = revenueStatsTonUsdRate
         }
-        return &tg.PaymentsStarsRevenueStats{
-                RevenueGraph: revenueStatsGraph(series, startDay, ton),
+        out := &tg.PaymentsStarsRevenueStats{
+                RevenueGraph: revenueStatsGraph(series.daily, startDay, ton),
                 Status: tg.StarsRevenueStatus{
                         CurrentBalance:   amount,
-                        AvailableBalance: amount,
-                        OverallRevenue:   amount,
+                        AvailableBalance: available,
+                        OverallRevenue:   overallAmount(overall, balance, ton),
                 },
                 UsdRate: usdRate,
         }
+        if ton {
+                out.SetTopHoursGraph(revenueStatsTopHoursGraph(series.hourly))
+        }
+        return out
+}
+
+// overallAmount — валовые поступления с fallback на баланс: сторы без
+// TotalReceived возвращают 0, а нулевое «Всего поступлений» при ненулевом
+// балансе путает экран статистики.
+func overallAmount(overall, balance int64, ton bool) tg.StarsAmountClass {
+        if overall < balance {
+                overall = balance
+        }
+        if ton {
+                return &tg.StarsTonAmount{Amount: overall}
+        }
+        return &tg.StarsAmount{Amount: overall}
+}
+
+// revenueSeries — дневная (revenueStatsWindowDays bucket'ов) и почасовая
+// (24 bucket'а 0..23 UTC) агрегации кредитов леджера за одно сканирование.
+type revenueSeries struct {
+        daily  []int64
+        hourly []int64
 }
 
 // revenueLedgerPage — одна страница любого леджера выручки в терминах
@@ -120,18 +180,20 @@ type revenueLedgerPage[T any] struct {
         Date         func(T) int
 }
 
-// collectRevenueDailySeries агрегирует кредиты леджера по UTC-суткам окна.
-// Пагинация keyset идёт новее → старше; чтение останавливается, как только
-// страница целиком ушла старше окна, курсор кончился или исчерпан потолок
-// строк. Дебеты (Amount <= 0) не влияют на выручку — она накопительная.
-func collectRevenueDailySeries[T any](ctx context.Context, fetch func(domain.StarsTransactionQuery) (revenueLedgerPage[T], error), startDay int64) ([]int64, error) {
-        buckets := make([]int64, revenueStatsWindowDays)
+// collectRevenueSeries агрегирует кредиты леджера за одно keyset-сканирование:
+// по UTC-суткам окна (daily) и по часу суток UTC (hourly, 0..23 — контракт
+// top_hours_graph клиента). Пагинация keyset идёт новее → старше; чтение
+// останавливается, как только страница целиком ушла старше окна, курсор
+// кончился или исчерпан потолок строк. Дебеты (Amount <= 0) не влияют на
+// выручку — она накопительная.
+func collectRevenueSeries[T any](ctx context.Context, fetch func(domain.StarsTransactionQuery) (revenueLedgerPage[T], error), startDay int64) (revenueSeries, error) {
+        series := revenueSeries{daily: make([]int64, revenueStatsWindowDays), hourly: make([]int64, 24)}
         query := domain.StarsTransactionQuery{Limit: domain.MaxStarsTransactionsLimit}
         scanned := 0
         for {
                 page, err := fetch(query)
                 if err != nil {
-                        return nil, err
+                        return revenueSeries{}, err
                 }
                 if len(page.Transactions) == 0 {
                         break
@@ -142,9 +204,10 @@ func collectRevenueDailySeries[T any](ctx context.Context, fetch func(domain.Sta
                                 continue
                         }
                         day := date/86400 - int(startDay)
-                        if day >= 0 && day < len(buckets) {
-                                buckets[day] += amount
+                        if day >= 0 && day < len(series.daily) {
+                                series.daily[day] += amount
                         }
+                        series.hourly[time.Unix(int64(date), 0).UTC().Hour()] += amount
                 }
                 scanned += len(page.Transactions)
                 if page.NextOffset == "" || scanned >= revenueStatsMaxRowsScan {
@@ -155,16 +218,16 @@ func collectRevenueDailySeries[T any](ctx context.Context, fetch func(domain.Sta
                 }
                 query.Offset = page.NextOffset
         }
-        return buckets, nil
+        return series, nil
 }
 
 // tonRevenueDailySeries агрегирует кредиты TON-леджера пользователя или бота
-// (нанотоны, единицы хранилища).
-func (r *Router) tonRevenueDailySeries(ctx context.Context, ownerUserID int64, startDay int64) ([]int64, error) {
+// (нанотоны, единицы хранилища): дневная и почасовая серии за один проход.
+func (r *Router) tonRevenueDailySeries(ctx context.Context, ownerUserID int64, startDay int64) (revenueSeries, error) {
         if r.deps.Gifts == nil {
-                return make([]int64, revenueStatsWindowDays), nil
+                return emptyRevenueSeries(), nil
         }
-        return collectRevenueDailySeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.TonTransaction], error) {
+        return collectRevenueSeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.TonTransaction], error) {
                 page, err := r.deps.Gifts.TonTransactions(ctx, ownerUserID, query)
                 if err != nil {
                         return revenueLedgerPage[domain.TonTransaction]{}, err
@@ -179,11 +242,11 @@ func (r *Router) tonRevenueDailySeries(ctx context.Context, ownerUserID int64, s
 }
 
 // starsRevenueDailySeries — звёздный аналог (значения в звёздах).
-func (r *Router) starsRevenueDailySeries(ctx context.Context, ownerUserID int64, startDay int64) ([]int64, error) {
+func (r *Router) starsRevenueDailySeries(ctx context.Context, ownerUserID int64, startDay int64) (revenueSeries, error) {
         if r.deps.Stars == nil {
-                return make([]int64, revenueStatsWindowDays), nil
+                return emptyRevenueSeries(), nil
         }
-        return collectRevenueDailySeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.StarsTransaction], error) {
+        return collectRevenueSeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.StarsTransaction], error) {
                 page, err := r.deps.Stars.ListTransactions(ctx, ownerUserID, query)
                 if err != nil {
                         return revenueLedgerPage[domain.StarsTransaction]{}, err
@@ -199,12 +262,12 @@ func (r *Router) starsRevenueDailySeries(ctx context.Context, ownerUserID int64,
 
 // channelTonRevenueDailySeries / channelStarsRevenueDailySeries — те же серии
 // для канального леджера (владелец канала/мегагруппы).
-func (r *Router) channelTonRevenueDailySeries(ctx context.Context, channelID int64, startDay int64) ([]int64, error) {
+func (r *Router) channelTonRevenueDailySeries(ctx context.Context, channelID int64, startDay int64) (revenueSeries, error) {
         ledger, ok := r.deps.Gifts.(channelGiftLedgerReader)
         if !ok {
-                return make([]int64, revenueStatsWindowDays), nil
+                return emptyRevenueSeries(), nil
         }
-        return collectRevenueDailySeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.TonTransaction], error) {
+        return collectRevenueSeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.TonTransaction], error) {
                 page, err := ledger.ChannelTonTransactions(ctx, channelID, query)
                 if err != nil {
                         return revenueLedgerPage[domain.TonTransaction]{}, err
@@ -218,12 +281,12 @@ func (r *Router) channelTonRevenueDailySeries(ctx context.Context, channelID int
         }, startDay)
 }
 
-func (r *Router) channelStarsRevenueDailySeries(ctx context.Context, channelID int64, startDay int64) ([]int64, error) {
+func (r *Router) channelStarsRevenueDailySeries(ctx context.Context, channelID int64, startDay int64) (revenueSeries, error) {
         ledger, ok := r.deps.Gifts.(channelGiftLedgerReader)
         if !ok {
-                return make([]int64, revenueStatsWindowDays), nil
+                return emptyRevenueSeries(), nil
         }
-        return collectRevenueDailySeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.StarsTransaction], error) {
+        return collectRevenueSeries(ctx, func(query domain.StarsTransactionQuery) (revenueLedgerPage[domain.StarsTransaction], error) {
                 page, err := ledger.ChannelStarsTransactions(ctx, channelID, query)
                 if err != nil {
                         return revenueLedgerPage[domain.StarsTransaction]{}, err
@@ -235,4 +298,10 @@ func (r *Router) channelStarsRevenueDailySeries(ctx context.Context, channelID i
                         Date:         func(t domain.StarsTransaction) int { return t.Date },
                 }, nil
         }, startDay)
+}
+
+// emptyRevenueSeries — нулевые серии (нет леджера/депса): дневной график
+// остаётся обязательным нулевым, почасовой — нулевой 24-точечный.
+func emptyRevenueSeries() revenueSeries {
+        return revenueSeries{daily: make([]int64, revenueStatsWindowDays), hourly: make([]int64, 24)}
 }

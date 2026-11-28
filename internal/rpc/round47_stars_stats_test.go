@@ -219,10 +219,16 @@ func TestRound48StarsRevenueGraph(t *testing.T) {
 	if sum != 1350 {
 		t.Fatalf("graph total = %v, want 1350", sum)
 	}
-	// x — миллисекунды UTC-дней; диапазон ровно вчера..сегодня.
+	// Раунд 54: окно графика фиксированное — 30 UTC-дней, последний день —
+	// текущие сутки (контракт round50; x — миллисекунды UTC-дней).
+	const window = revenueStatsWindowDays
+	if len(xRow)-1 != window {
+		t.Fatalf("x days = %d, want %d", len(xRow)-1, window)
+	}
+	startDay := today/86400 - (window - 1)
 	firstDay, ok := xRow[1].(float64)
-	if !ok || int64(firstDay) != int64(yesterday)*1000 {
-		t.Fatalf("first x = %v, want %d", xRow[1], int64(yesterday)*1000)
+	if !ok || int64(firstDay) != int64(startDay)*86400*1000 {
+		t.Fatalf("first x = %v, want %d", xRow[1], int64(startDay)*86400*1000)
 	}
 	lastDay, ok := xRow[len(xRow)-1].(float64)
 	if !ok || int64(lastDay) != int64(today)*1000 {

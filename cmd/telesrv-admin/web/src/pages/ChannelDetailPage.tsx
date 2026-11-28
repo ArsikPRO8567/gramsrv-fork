@@ -2,6 +2,7 @@ import { ArrowLeft, BadgeCheck, ImagePlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
+import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Avatar } from "../components/Avatar";
 import { AvatarModal } from "../components/AvatarModal";
 import { Alert, AuditTable, Badge, JsonBlock, LoadingSurface, PageFrame, SectionHead, SplitLayout, Summary } from "../components/ui";
@@ -88,6 +89,11 @@ export function ChannelDetailPage({ id, navigate }: { id: number; navigate: Navi
         side={
           <section className="action-dock">
             <div className="dock-title">{t("channel.actionDock")}</div>
+            <GrantBalanceButton
+              label={t("account.grantStars")}
+              channelId={ch.ID}
+              onDone={load}
+            />
             <ActionButton
               label={ch.Verified ? t("channel.clearVerified") : t("channel.setVerified")}
               icon={<BadgeCheck size={15} />}

@@ -2,6 +2,7 @@ import { ArrowLeft, BadgeCheck, ImagePlus, KeyRound, Trash2 } from "lucide-react
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
+import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Avatar } from "../components/Avatar";
 import { AvatarModal } from "../components/AvatarModal";
 import { CopyBotTokenModal } from "../components/CopyBotTokenModal";
@@ -91,6 +92,11 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
           <section className="action-dock">
             <div className="dock-title">{t("bots.actionDock")}</div>
             <div className="action-stack">
+              <GrantBalanceButton
+                label={t("account.grantStars")}
+                userId={bot.ID}
+                onDone={load}
+              />
               <ActionButton
                 label={bot.Verified ? t("account.clearVerified") : t("account.setVerified")}
                 icon={<BadgeCheck size={15} />}

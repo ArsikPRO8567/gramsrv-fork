@@ -197,6 +197,10 @@ type ChannelStore interface {
 	// AppendCallServiceMessage 生成群通话服务消息（started/ended/invite，带频道
 	// pts），Recipients 为活跃成员（rpc 据此扇出 updateNewChannelMessage）。
 	AppendCallServiceMessage(ctx context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error)
+	// AppendGiftServiceMessage (раунд 54) пишет в канал/мегагруппу сервисное
+	// сообщение messageActionGiftStars/messageActionGiftTon о зачислении
+	// звёзд/TON админ-выдачей (отправитель 777000, с channel pts и fan-out).
+	AppendGiftServiceMessage(ctx context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error)
 	// AppendStarGiftAdminLog 记录频道 Star gift 的 Recent Actions 快照，不插入频道历史、不推进 pts。
 	AppendStarGiftAdminLog(ctx context.Context, channelID, senderUserID int64, savedID int64, date int, action domain.ChannelMessageAction) error
 }

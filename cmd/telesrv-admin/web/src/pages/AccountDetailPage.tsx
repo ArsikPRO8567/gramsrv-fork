@@ -1,10 +1,11 @@
-import { ArrowLeft, BadgeCheck, CircleAlert, ImagePlus, Sparkles, Star } from "lucide-react";
+import { ArrowLeft, BadgeCheck, CircleAlert, ImagePlus, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
 import { Avatar } from "../components/Avatar";
 import { AvatarModal } from "../components/AvatarModal";
 import { AuthorizationTable } from "../components/AuthorizationTable";
+import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Alert, AuditTable, Badge, LoadingSurface, PageFrame, SectionHead, SplitLayout, Summary, UsernameCell } from "../components/ui";
 import { ScamFakeActions, ScamFakeBadges } from "../components/flags";
 import { ColorAction, EmojiStatusAction, LoginEmailAction, PhoneAction, ProfileAction, SupportAction, UsernameAction } from "../components/attributes";
@@ -19,7 +20,6 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [months, setMonths] = useState("1");
-  const [starsAmount, setStarsAmount] = useState("1000");
   const [freezeUntil, setFreezeUntil] = useState(() => toDateTimeLocal(new Date(Date.now() + 7 * 86400_000)));
   const [freezeAppealURL, setFreezeAppealURL] = useState("");
   const [avatarOpen, setAvatarOpen] = useState(false);
@@ -182,23 +182,9 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 payload={() => ({ user_id: account.ID, months: 0 })}
                 onDone={load}
               />
-              <label className="duration-field">
-                <span>{t("account.starsAmount")}</span>
-                <input
-                  aria-label={t("account.starsAmountAria")}
-                  value={starsAmount}
-                  onChange={(event) => setStarsAmount(event.target.value)}
-                  type="number"
-                  min="1"
-                  max="1000000000"
-                />
-              </label>
-              <ActionButton
+              <GrantBalanceButton
                 label={t("account.grantStars")}
-                icon={<Star size={15} />}
-                tone="warn"
-                path="/api/actions/grant-stars"
-                payload={() => ({ user_id: account.ID, amount: toInt(starsAmount) })}
+                userId={account.ID}
                 onDone={load}
               />
               <ActionButton

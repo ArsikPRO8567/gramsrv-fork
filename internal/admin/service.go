@@ -111,12 +111,16 @@ const (
 	ActionRejectBotVerification     = "botverification.reject"
 	ActionRevokeBotVerification     = "botverification.revoke_request"
 
-	maxCommandIDLength       = 128
-	maxActorLength           = 128
-	maxReasonLength          = 1000
-	maxHistoryBatches        = 100
-	maxPremiumMonths         = 120
-	maxStarsGrant            = 1_000_000_000
+	maxCommandIDLength = 128
+	maxActorLength     = 128
+	maxReasonLength    = 1000
+	maxHistoryBatches  = 100
+	maxPremiumMonths   = 120
+	maxStarsGrant      = 1_000_000_000
+	// maxTonGrant (раунд 54) — потолок TON-выдачи в нанотонах (1e6 TON).
+	maxTonGrant = 1_000_000_000_000_000
+	// maxGrantCommentLength — потолок опционального комментария транзакции.
+	maxGrantCommentLength    = 512
 	maxFreezeAppealURLLength = 2048
 	// maxAccountRatingAdjustment bounds one manual rating adjustment in either
 	// direction. The domain only rejects a zero delta, so the operator-facing
@@ -245,6 +249,28 @@ type AccountService interface {
 
 type StarsService interface {
 	Credit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error)
+}
+
+// BalanceGrantService (раунд 54) — кредиты TON-пользовательского и
+// канальных (Stars/TON) леджеров для административной выдачи. Реализуется
+// app/stargifts.Service поверх StarGiftStore.
+type BalanceGrantService interface {
+	AdminCreditTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
+	AdminCreditChannelStars(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
+	AdminCreditChannelTon(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
+}
+
+// GiftMessageSender (раунд 54) — сервисные сообщения от 777000 получателю
+// (пользователю или боту) о зачислении звёзд/TON. Реализуется app/messages.Service.
+type GiftMessageSender interface {
+	SendSystemGiftStarsServiceMessage(ctx context.Context, recipientUserID int64, grantKey string, action domain.MessageGiftStarsAction, date int) error
+	SendSystemGiftTonServiceMessage(ctx context.Context, recipientUserID int64, grantKey string, action domain.MessageGiftTonAction, date int) error
+}
+
+// ChannelGiftNotifier (раунд 54) — сервисное сообщение в чат канала/мегагруппы
+// о зачислении звёзд/TON. Реализуется app/channels.Service.
+type ChannelGiftNotifier interface {
+	AppendGiftServiceMessage(ctx context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error)
 }
 
 type BroadcastService interface {
@@ -483,7 +509,13 @@ type Dependencies struct {
 	// BotVerification is the third-party mechanism, wired separately from
 	// Verification: the two never read each other's state.
 	BotVerification BotVerificationService
-	Now             func() time.Time
+	// Раунд 54: выдача TON/звёзд в канальные леджеры + сервисные сообщения
+	// 777000 о получении. Всё опционально: нил-депсы деградируют грант в
+	// «поддержка не настроена» вместо паники.
+	BalanceGrants BalanceGrantService
+	GiftMessages  GiftMessageSender
+	ChannelGifts  ChannelGiftNotifier
+	Now           func() time.Time
 }
 
 type Service struct {
@@ -517,6 +549,9 @@ type Service struct {
 	rating                 AccountRatingService
 	verification           VerificationService
 	botVerification        BotVerificationService
+	balanceGrants          BalanceGrantService
+	giftMessages           GiftMessageSender
+	channelGifts           ChannelGiftNotifier
 	now                    func() time.Time
 }
 
@@ -615,6 +650,15 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	}
 	if deps.BotVerification != nil {
 		s.botVerification = deps.BotVerification
+	}
+	if deps.BalanceGrants != nil {
+		s.balanceGrants = deps.BalanceGrants
+	}
+	if deps.GiftMessages != nil {
+		s.giftMessages = deps.GiftMessages
+	}
+	if deps.ChannelGifts != nil {
+		s.channelGifts = deps.ChannelGifts
 	}
 	if deps.Now != nil {
 		s.now = deps.Now
@@ -1051,6 +1095,17 @@ type GrantStarsRequest struct {
 	CommandMeta
 	UserID int64 `json:"user_id"`
 	Amount int64 `json:"amount"`
+	// Раунд 54: расширенная выдача. Пустые значения сохраняют историческое
+	// поведение (звёзды, reason=adjust, описание транзакции = Reason) —
+	// старые клиенты панели не ломаются.
+	// Currency — "stars"|"ton"; TransactionType — "fragment"|"google_play"|
+	// "app_store"|"ads"|"telegram"; ChannelID — цель-канал/мегагруппа
+	// (UserID при этом игнорируется); Comment — опциональный комментарий
+	// транзакции (не копируется из аудита).
+	Currency        string `json:"currency,omitempty"`
+	TransactionType string `json:"transaction_type,omitempty"`
+	ChannelID       int64  `json:"channel_id,omitempty"`
+	Comment         string `json:"comment,omitempty"`
 }
 
 type SetVerifiedRequest struct {
@@ -1803,6 +1858,14 @@ func (s *Service) UpsertPremiumPlan(
 }
 
 func (s *Service) GrantStars(ctx context.Context, req GrantStarsRequest) (CommandResult, error) {
+	// Раунд 54: расширенная форма (валюта/тип транзакции/цель-канал/комментарий)
+	// обрабатывается grantBalance; полностью пустые новые поля сохраняют
+	// историческое поведение (звёзды, reason=adjust, описание=Reason) — старые
+	// вызовы панели и скриптов не ломаются.
+	if strings.TrimSpace(req.Currency) != "" || strings.TrimSpace(req.TransactionType) != "" ||
+		req.ChannelID != 0 || strings.TrimSpace(req.Comment) != "" {
+		return s.grantBalance(ctx, req)
+	}
 	if req.UserID <= 0 {
 		return CommandResult{}, fmt.Errorf("user_id is required")
 	}
@@ -1840,6 +1903,170 @@ func (s *Service) GrantStars(ctx context.Context, req GrantStarsRequest) (Comman
 		}
 		return CommandResult{Message: "stars granted", Details: details}, nil
 	})
+}
+
+// grantBalance (раунд 54) — расширенная административная выдача: звёзды/TON
+// пользователю, боту (обе — пользовательский леджер) или каналу/мегагруппе
+// (канальные леджеры). Тип транзакции задаёт reason/peer леджерной строки
+// (Fragment / Google Play / App Store / Реклама / «Unknown User» 777000),
+// Comment — опциональное описание транзакции. Выдача сопровождается
+// сервисным сообщением от 777000 (messageActionGiftStars / messageActionGiftTon):
+// приватным для пользователя/бота, in-chat для канала/мегагруппы.
+func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (CommandResult, error) {
+	currency := domain.AdminGrantCurrency(strings.ToLower(strings.TrimSpace(req.Currency)))
+	if currency == "" {
+		currency = domain.AdminGrantCurrencyStars
+	}
+	if !currency.Valid() {
+		return CommandResult{}, fmt.Errorf("currency must be stars or ton")
+	}
+	txType := domain.AdminGrantTransactionType(strings.ToLower(strings.TrimSpace(req.TransactionType)))
+	if txType == "" {
+		txType = domain.AdminGrantTxTelegram
+	}
+	if !txType.Valid() {
+		return CommandResult{}, fmt.Errorf("transaction_type must be fragment, google_play, app_store, ads or telegram")
+	}
+	comment := strings.TrimSpace(req.Comment)
+	if len(comment) > maxGrantCommentLength {
+		return CommandResult{}, fmt.Errorf("comment must be <= %d bytes", maxGrantCommentLength)
+	}
+	maxAmount := int64(maxStarsGrant)
+	if currency == domain.AdminGrantCurrencyTon {
+		maxAmount = maxTonGrant
+	}
+	if req.Amount <= 0 || req.Amount > maxAmount {
+		return CommandResult{}, fmt.Errorf("amount must be between 1 and %d", maxAmount)
+	}
+	now := int(s.now().Unix())
+	if req.ChannelID != 0 {
+		if s.channels == nil {
+			return CommandResult{}, fmt.Errorf("admin channels dependency is not configured")
+		}
+		if s.balanceGrants == nil {
+			return CommandResult{}, fmt.Errorf("admin balance grants dependency is not configured")
+		}
+		target := domain.Peer{Type: domain.PeerTypeChannel, ID: req.ChannelID}
+		return s.runCommand(ctx, req.CommandMeta, ActionGrantStars, req.UserID, target, req, func() (CommandResult, error) {
+			ch, err := s.channels.GetChannelByID(ctx, req.ChannelID)
+			if err != nil {
+				return CommandResult{}, err
+			}
+			if ch.Deleted {
+				return CommandResult{}, domain.ErrChannelInvalid
+			}
+			details := map[string]any{
+				"currency": string(currency), "transaction_type": string(txType),
+				"amount": req.Amount, "channel_id": req.ChannelID, "channel_title": ch.Title,
+				"comment": comment, "would_credit": true,
+			}
+			if req.DryRun {
+				return CommandResult{Message: "dry-run completed", Details: details}, nil
+			}
+			var balance int64
+			if currency == domain.AdminGrantCurrencyTon {
+				balance, err = s.balanceGrants.AdminCreditChannelTon(ctx, req.ChannelID, req.Amount, txType.Reason(), txType.Peer(), now, "", comment)
+			} else {
+				balance, err = s.balanceGrants.AdminCreditChannelStars(ctx, req.ChannelID, req.Amount, txType.Reason(), txType.Peer(), now, "", comment)
+			}
+			if err != nil {
+				return CommandResult{}, err
+			}
+			details["updated_balance"] = balance
+			if s.channelGifts != nil {
+				if _, gerr := s.channelGifts.AppendGiftServiceMessage(ctx, req.ChannelID, domain.OfficialSystemUserID, now, channelGrantAction(currency, req.Amount)); gerr != nil {
+					details["gift_message_error"] = gerr.Error()
+				}
+			}
+			return CommandResult{Message: "balance granted", Details: details}, nil
+		})
+	}
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if s.users == nil {
+		return CommandResult{}, fmt.Errorf("admin user dependency is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionGrantStars, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		u, found, err := s.users.AdminUser(ctx, req.UserID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if !found {
+			return CommandResult{}, domain.ErrUserNotFound
+		}
+		details := map[string]any{
+			"currency": string(currency), "transaction_type": string(txType),
+			"amount": req.Amount, "username": u.Username, "phone": u.Phone,
+			"comment": comment, "would_credit": true,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		if currency == domain.AdminGrantCurrencyTon {
+			if s.balanceGrants == nil {
+				return CommandResult{}, fmt.Errorf("admin balance grants dependency is not configured")
+			}
+			balance, err := s.balanceGrants.AdminCreditTon(ctx, req.UserID, req.Amount, txType.Reason(), txType.Peer(), now, "", comment)
+			if err != nil {
+				return CommandResult{}, err
+			}
+			details["updated_balance"] = balance
+			if s.giftMessages != nil {
+				gerr := s.giftMessages.SendSystemGiftTonServiceMessage(ctx, req.UserID, req.CommandID,
+					domain.MessageGiftTonAction{
+						Currency: "USD", Amount: tonGrantUsdCents(req.Amount),
+						CryptoCurrency: "TON", CryptoAmount: req.Amount, BalanceAfter: balance,
+					}, now)
+				if gerr != nil {
+					details["gift_message_error"] = gerr.Error()
+				}
+			}
+			return CommandResult{Message: "ton granted", Details: details}, nil
+		}
+		if s.stars == nil {
+			return CommandResult{}, fmt.Errorf("admin stars dependencies are not configured")
+		}
+		balance, err := s.stars.Credit(ctx, req.UserID, req.Amount, txType.Reason(), txType.Peer(), "", comment)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["updated_balance"] = balance.Balance
+		details["starting_grant_applied"] = balance.Granted
+		if err := s.notifyStarsBalanceChanged(ctx, balance); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		if s.giftMessages != nil {
+			gerr := s.giftMessages.SendSystemGiftStarsServiceMessage(ctx, req.UserID, req.CommandID,
+				domain.MessageGiftStarsAction{
+					Currency: "XTR", Amount: req.Amount, Stars: req.Amount, BalanceAfter: balance.Balance,
+				}, now)
+			if gerr != nil {
+				details["gift_message_error"] = gerr.Error()
+			}
+		}
+		return CommandResult{Message: "stars granted", Details: details}, nil
+	})
+}
+
+// channelGrantAction — payload сервисного сообщения канала о зачислении.
+func channelGrantAction(currency domain.AdminGrantCurrency, amount int64) domain.ChannelMessageAction {
+	if currency == domain.AdminGrantCurrencyTon {
+		return domain.ChannelMessageAction{Type: domain.ChannelActionGiftTon, GiftTon: &domain.MessageGiftTonAction{
+			Currency: "USD", Amount: tonGrantUsdCents(amount), CryptoCurrency: "TON", CryptoAmount: amount}}
+	}
+	return domain.ChannelMessageAction{Type: domain.ChannelActionGiftStars, GiftStars: &domain.MessageGiftStarsAction{
+		Currency: "XTR", Amount: amount, Stars: amount}}
+}
+
+// tonGrantUsdCents — фиат-эквивалент нанотонов в центах USD по серверному
+// курсу (GRAM ≈ $1, revenueStatsTonUsdRate): клиент рендерит «N TON (~ $X)».
+func tonGrantUsdCents(nanoton int64) int64 {
+	cents := nanoton / 10_000_000
+	if cents < 1 {
+		return 1
+	}
+	return cents
 }
 
 func (s *Service) SetVerified(ctx context.Context, req SetVerifiedRequest) (CommandResult, error) {

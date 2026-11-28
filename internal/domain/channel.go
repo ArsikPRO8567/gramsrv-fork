@@ -624,6 +624,12 @@ const (
 	ChannelActionSuggestedPostApproval ChannelMessageActionType = "suggested_post_approval"
 	ChannelActionSuggestedPostSuccess  ChannelMessageActionType = "suggested_post_success"
 	ChannelActionSuggestedPostRefund   ChannelMessageActionType = "suggested_post_refund"
+	// ChannelActionGiftStars / GiftTon 映射 messageActionGiftStars /
+	// messageActionGiftTon (раунд 54): сервисные сообщения о зачислении
+	// звёзд/TON от системного отправителя 777000 при админ-выдаче каналу или
+	// мегагруппе. Клиент рендерит их в чате как TYPE_GIFT_STARS.
+	ChannelActionGiftStars ChannelMessageActionType = "gift_stars"
+	ChannelActionGiftTon   ChannelMessageActionType = "gift_ton"
 )
 
 // ChannelMessageAction describes a service action without depending on tg.*.
@@ -658,6 +664,9 @@ type ChannelMessageAction struct {
 	// StarGift 仅 star_gift 服务消息使用。
 	StarGift       *MessageStarGiftAction
 	StarGiftUnique *MessageStarGiftUniqueAction
+	// GiftStars/GiftTon 仅 gift_stars / gift_ton 服务消息使用 (раунд 54).
+	GiftStars *MessageGiftStarsAction
+	GiftTon   *MessageGiftTonAction
 	// Wallpaper 仅 set_chat_wallpaper 服务消息使用。
 	Wallpaper *Wallpaper
 	// Photo 仅 chat_edit_photo 服务消息使用。

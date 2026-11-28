@@ -31,6 +31,13 @@ WHERE id = $1 AND NOT deleted`, channelID, callID, callAccessHash, notEmpty)
 	return getChannelByID(ctx, s.db, channelID)
 }
 
+// AppendGiftServiceMessage (раунд 54) — сервисное сообщение о зачислении
+// звёзд/TON админ-выдачей (messageActionGiftStars / messageActionGiftTon,
+// отправитель 777000). Пишется в историю канала с pts и fan-out получателям.
+func (s *ChannelStore) AppendGiftServiceMessage(ctx context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error) {
+	return s.appendServiceMessage(ctx, "gift", channelID, senderUserID, date, action)
+}
+
 // AppendCallServiceMessage 生成群通话服务消息（started/ended/invite，带频道 pts）。
 func (s *ChannelStore) AppendCallServiceMessage(ctx context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error) {
 	return s.appendServiceMessage(ctx, "call", channelID, senderUserID, date, action)

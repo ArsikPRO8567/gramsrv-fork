@@ -34,9 +34,9 @@ func round50StatsMustEncode(t *testing.T, stage string, stats *tg.PaymentsStarsR
 	if stats.RevenueGraph == nil {
 		t.Fatalf("%s: revenue_graph is nil", stage)
 	}
-	if _, ok := stats.RevenueGraph.(*tg.StatsGraphError); !ok {
-		t.Fatalf("%s: empty ledger graph = %T, want *tg.StatsGraphError", stage, stats.RevenueGraph)
-	}
+	// Любой непустой график кодируется; для терминального стаба чужого бота
+	// это statsGraphError, для реального леджера (раунд 54) — нулевая
+	// statsGraph-серия (statsGraphError клиент парсит в «графика нет»).
 }
 
 // Личный леджер без единого поступления: звёзды и TON обе кодируются.
@@ -82,6 +82,9 @@ func TestRound50EmptyChannelLedgerRevenueStatsEncodes(t *testing.T) {
 		t.Fatalf("channel stars stats: %v", err)
 	}
 	round50StatsMustEncode(t, "channel stars", starsStats)
+	if _, ok := starsStats.RevenueGraph.(*tg.StatsGraph); !ok {
+		t.Fatalf("channel stars empty ledger graph = %T, want *tg.StatsGraph", starsStats.RevenueGraph)
+	}
 
 	req := &tg.PaymentsGetStarsRevenueStatsRequest{Peer: peer}
 	req.SetTon(true)

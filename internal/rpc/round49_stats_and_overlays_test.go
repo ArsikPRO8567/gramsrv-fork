@@ -41,8 +41,14 @@ func (s *round49ChannelLedgerGifts) ChannelStarsBalance(context.Context, int64) 
 	return s.starsBalance, nil
 }
 
-func (s *round49ChannelLedgerGifts) ChannelStarsTransactions(context.Context, int64, domain.StarsTransactionQuery) (domain.StarsTransactionPage, error) {
-	return domain.StarsTransactionPage{}, nil
+func (s *round49ChannelLedgerGifts) ChannelStarsTransactions(_ context.Context, _ int64, _ domain.StarsTransactionQuery) (domain.StarsTransactionPage, error) {
+	// Раунд 54: серии строятся из строк леджера (фикстура материализует
+	// дневные точки ChannelStarsReceivedDaily в транзакции).
+	items := make([]domain.StarsTransaction, 0, len(s.starsDaily))
+	for i, point := range s.starsDaily {
+		items = append(items, domain.StarsTransaction{ID: int64(i + 1), Amount: point.Amount, Date: int(point.Day + 3600), Reason: domain.StarsReasonGrant})
+	}
+	return domain.StarsTransactionPage{Balance: s.starsBalance, Transactions: items}, nil
 }
 
 func (s *round49ChannelLedgerGifts) ChannelStarsTransactionsByID(context.Context, int64, []string) ([]domain.StarsTransaction, error) {
@@ -53,8 +59,12 @@ func (s *round49ChannelLedgerGifts) ChannelTonBalance(context.Context, int64) (i
 	return s.tonBalance, nil
 }
 
-func (s *round49ChannelLedgerGifts) ChannelTonTransactions(context.Context, int64, domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
-	return domain.TonTransactionPage{}, nil
+func (s *round49ChannelLedgerGifts) ChannelTonTransactions(_ context.Context, _ int64, _ domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
+	items := make([]domain.TonTransaction, 0, len(s.tonDaily))
+	for i, point := range s.tonDaily {
+		items = append(items, domain.TonTransaction{ID: int64(i + 1), Amount: point.Amount, Date: int(point.Day + 3600), Reason: domain.StarsReasonGrant})
+	}
+	return domain.TonTransactionPage{Balance: s.tonBalance, Transactions: items}, nil
 }
 
 func (s *round49ChannelLedgerGifts) ChannelTonTransactionsByID(context.Context, int64, []string) ([]domain.TonTransaction, error) {
@@ -126,8 +136,10 @@ func TestRound49ChannelStarsRevenueGraph(t *testing.T) {
 	if sum != 300 {
 		t.Fatalf("channel stars graph total = %v, want 300", sum)
 	}
-	if series != "XTR" {
-		t.Fatalf("channel stars graph series = %q, want XTR", series)
+	// Раунд 54: имя линии — "Revenue" (тултип клиента собирает «Revenue in
+	// Stars» через ChartInXTR, поэтому "Stars" давало дубль).
+	if series != "Revenue" {
+		t.Fatalf("channel stars graph series = %q, want Revenue", series)
 	}
 
 	revenueReq := &tg.PaymentsGetStarsRevenueStatsRequest{Peer: peer}
@@ -140,8 +152,8 @@ func TestRound49ChannelStarsRevenueGraph(t *testing.T) {
 	if sum != 1500 {
 		t.Fatalf("channel ton graph total = %v, want 1500", sum)
 	}
-	if series != "TON" {
-		t.Fatalf("channel ton graph series = %q, want TON", series)
+	if series != "Revenue" {
+		t.Fatalf("channel ton graph series = %q, want Revenue", series)
 	}
 	if current, ok := tonRevenue.Status.CurrentBalance.(*tg.StarsTonAmount); !ok || current.Amount != 1500 {
 		t.Fatalf("channel ton revenue current = %+v, want StarsTonAmount 1500", tonRevenue.Status.CurrentBalance)
@@ -167,6 +179,17 @@ func (s *round49PersonalGifts) TonReceivedDaily(context.Context, int64) ([]domai
 	return s.daily, nil
 }
 
+// TonTransactions — текущий источник серий (ключсет-скан леджера): фикстура
+// материализует дневные точки в строки леджера (раунд 54). Транзакции раньше
+// не реализовывались и personal-тест паниковал ещё на main.
+func (s *round49PersonalGifts) TonTransactions(_ context.Context, _ int64, _ domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
+	items := make([]domain.TonTransaction, 0, len(s.daily))
+	for i, point := range s.daily {
+		items = append(items, domain.TonTransaction{ID: int64(i + 1), Amount: point.Amount, Date: int(point.Day + 3600), Reason: domain.StarsReasonGrant})
+	}
+	return domain.TonTransactionPage{Balance: s.tonBalance, Transactions: items}, nil
+}
+
 // TestRound49PersonalTonRevenueGraph: TON-вкладка баланса пользователя (и
 // владельца бота) получает график дневных поступлений, а не нейтральный стаб.
 func TestRound49PersonalTonRevenueGraph(t *testing.T) {
@@ -189,8 +212,8 @@ func TestRound49PersonalTonRevenueGraph(t *testing.T) {
 	if sum != 4200 {
 		t.Fatalf("personal ton graph total = %v, want 4200", sum)
 	}
-	if series != "TON" {
-		t.Fatalf("personal ton graph series = %q, want TON", series)
+	if series != "Revenue" {
+		t.Fatalf("personal ton graph series = %q, want Revenue", series)
 	}
 	if current, ok := revenue.Status.CurrentBalance.(*tg.StarsTonAmount); !ok || current.Amount != 4200 {
 		t.Fatalf("personal ton current = %+v, want StarsTonAmount 4200", revenue.Status.CurrentBalance)

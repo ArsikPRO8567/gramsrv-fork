@@ -25,6 +25,17 @@ func (s *Service) AppendCallServiceMessage(ctx context.Context, channelID, sende
 	return s.channels.AppendCallServiceMessage(ctx, channelID, senderUserID, date, action)
 }
 
+// AppendGiftServiceMessage (раунд 54) — сервисное сообщение о зачислении
+// звёзд/TON админ-выдачей в канал/мегагруппу. Отправитель — системный
+// 777000: проверку прав отправителя не выполняем (системный аккаунт вне
+// обычной модели прав), валидность action несёт доменный payload.
+func (s *Service) AppendGiftServiceMessage(ctx context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error) {
+	if s == nil || s.channels == nil {
+		return domain.SendChannelMessageResult{}, domain.ErrChannelInvalid
+	}
+	return s.channels.AppendGiftServiceMessage(ctx, channelID, senderUserID, date, action)
+}
+
 // AppendStarGiftAdminLog 记录频道 Star gift 的 Recent Actions 快照；它不是频道历史消息，
 // 因此不产生 channel pts / updateNewChannelMessage / subscriber fanout。
 func (s *Service) AppendStarGiftAdminLog(ctx context.Context, channelID, senderUserID int64, savedID int64, date int, action domain.ChannelMessageAction) error {

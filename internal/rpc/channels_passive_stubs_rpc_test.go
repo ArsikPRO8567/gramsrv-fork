@@ -1128,10 +1128,17 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 	if stats.GrowthGraph == nil || stats.MembersGraph == nil {
 		t.Fatalf("megagroup stats = %+v, want non-nil graph stubs", stats)
 	}
-	if _, err := r.onStatsGetBroadcastStats(ownerCtx, &tg.StatsGetBroadcastStatsRequest{
+	// Раунд 54: getBroadcastStats для мегагрупп больше не BROADCAST_REQUIRED —
+	// рабочий клиент шлёт его и для групп; экран статистики группы не должен
+	// падать целиком. Возвращается тот же пустой broadcastStats.
+	groupStats, err := r.onStatsGetBroadcastStats(ownerCtx, &tg.StatsGetBroadcastStatsRequest{
 		Channel: inputChannel(channel),
-	}); err == nil || !strings.Contains(err.Error(), "BROADCAST_REQUIRED") {
-		t.Fatalf("stats.getBroadcastStats on megagroup err = %v, want BROADCAST_REQUIRED", err)
+	})
+	if err != nil {
+		t.Fatalf("stats.getBroadcastStats on megagroup: %v", err)
+	}
+	if groupStats.GrowthGraph == nil {
+		t.Fatalf("megagroup broadcast stats = %+v, want graph stubs", groupStats)
 	}
 	messageStats, err := r.onStatsGetMessageStats(ownerCtx, &tg.StatsGetMessageStatsRequest{
 		Channel: inputChannel(channel),
@@ -1161,12 +1168,14 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "LIMIT_INVALID") {
 		t.Fatalf("stats.getMessagePublicForwards huge limit err = %v, want LIMIT_INVALID", err)
 	}
+	// Раунд 54: loadAsyncGraph отвечает валидным пустым statsGraph вместо
+	// GRAPH_INVALID_RELOAD — клиент больше не рисует текст ошибки в секциях.
 	graph, err := r.onStatsLoadAsyncGraph(ownerCtx, &tg.StatsLoadAsyncGraphRequest{Token: "stale"})
 	if err != nil {
 		t.Fatalf("stats.loadAsyncGraph: %v", err)
 	}
-	if _, ok := graph.(*tg.StatsGraphError); !ok {
-		t.Fatalf("stats.loadAsyncGraph = %T, want statsGraphError", graph)
+	if _, ok := graph.(*tg.StatsGraph); !ok {
+		t.Fatalf("stats.loadAsyncGraph = %T, want statsGraph", graph)
 	}
 	boostStatus, err := r.onPremiumGetBoostsStatus(ownerCtx, inputPeerChannel(channel))
 	if err != nil {

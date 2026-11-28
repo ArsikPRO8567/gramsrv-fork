@@ -44,13 +44,15 @@ func (r *Router) registerStats(d *tlprofile.Dispatcher) {
 }
 
 func (r *Router) onStatsGetBroadcastStats(ctx context.Context, req *tg.StatsGetBroadcastStatsRequest) (*tg.StatsBroadcastStats, error) {
-	view, err := r.statsChannelView(ctx, req.Channel)
-	if err != nil {
+	// statsChannelView остаётся гейтом прав (CHAT_ADMIN_REQUIRED для не-админов).
+	if _, err := r.statsChannelView(ctx, req.Channel); err != nil {
 		return nil, err
 	}
-	if !view.Channel.Broadcast {
-		return nil, tgerr400("BROADCAST_REQUIRED")
-	}
+	// Раунд 54: мегагруппы больше не отбиваются BROADCAST_REQUIRED. Рабочий
+	// клиент (OwpenGram, см. лог 28_11_2026) запрашивает getBroadcastStats и
+	// для групп — экран статистики группы целиком падал с ошибкой 400 и
+	// оставался без графиков/балансовых секций. Ответ тот же пустой
+	// broadcastStats с корректными именами секций (каналы дают такой же).
 	return r.emptyBroadcastStats(), nil
 }
 
@@ -92,10 +94,16 @@ func (r *Router) onStatsGetMessagePublicForwards(ctx context.Context, req *tg.St
 }
 
 func (r *Router) onStatsLoadAsyncGraph(_ context.Context, req *tg.StatsLoadAsyncGraphRequest) (tg.StatsGraphClass, error) {
-	if len(req.Token) > maxStatsGraphTokenLength {
+	// Раунд 54: раньше любой loadAsyncGraph получал statsGraphError
+	// GRAPH_INVALID_RELOAD — клиент рисовал в секциях текст ошибки (часть
+	// графиков «отсутствовала» на экране статистики; в логе клиента 5 ошибок
+	// из 8 запросов). Сервер никогда не выдаёт zoom_token/async-токены, так
+	// что запрошенный график всегда «пустой» — отдаём валидный двухточечный
+	// statsGraph, чтобы секция рендерилась без текста ошибки.
+	if req != nil && len(req.Token) > maxStatsGraphTokenLength {
 		return &tg.StatsGraphError{Error: "GRAPH_INVALID_RELOAD"}, nil
 	}
-	return &tg.StatsGraphError{Error: "GRAPH_INVALID_RELOAD"}, nil
+	return r.emptyStatsGraph("Data"), nil
 }
 
 func (r *Router) onStatsGetStoryStats(ctx context.Context, req *tg.StatsGetStoryStatsRequest) (*tg.StatsStoryStats, error) {

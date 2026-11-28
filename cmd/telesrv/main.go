@@ -1456,6 +1456,10 @@ func run(logger *zap.Logger) error {
 		Rating:                 ratingService,
 		Verification:           verificationService,
 		BotVerification:        botVerificationService,
+		// Раунд 54: выдача TON/звёзд + сервисные сообщения 777000.
+		BalanceGrants: giftsService,
+		GiftMessages:  messagesService,
+		ChannelGifts:  channelsService,
 	})
 	// The RPC edge owns the tg.* projection cache and the standard non-PTS
 	// updateUser/updateChannel refresh, so committed registry mutations are

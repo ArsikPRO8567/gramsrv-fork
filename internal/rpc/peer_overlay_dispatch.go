@@ -136,6 +136,22 @@ func collectResponsePeerSlices(resp any) ([]tg.UserClass, []tg.ChatClass) {
 				}
 			}
 		case reflect.Slice, reflect.Array:
+			// Раунд 54: «голый» слайс пиров (аргумент projectResponsePeerObjects,
+			// элементы push-конструкторов) тоже несёт пиров — раньше обход
+			// лишь спускался в элементы и терял их целиком, из-за чего
+			// projectResponsePeerObjects([]tg.UserClass{...}) не ставил
+			// bot_can_edit/оверлеи вовсе (тест Round48 это фиксировал).
+			if !v.CanInterface() {
+				return
+			}
+			if v.Type() == userClassSliceType {
+				users = append(users, v.Interface().([]tg.UserClass)...)
+				return
+			}
+			if v.Type() == chatClassSliceType {
+				chats = append(chats, v.Interface().([]tg.ChatClass)...)
+				return
+			}
 			for i := 0; i < v.Len(); i++ {
 				walk(v.Index(i), depth+1)
 			}

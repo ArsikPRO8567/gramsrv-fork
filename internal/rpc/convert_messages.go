@@ -114,6 +114,13 @@ func tgMessage(m domain.Message) tg.MessageClass {
         if m.Effect != 0 {
                 msg.SetEffect(m.Effect)
         }
+        // Раунд 37: платные сообщения в личных чатах — бейдж "оплачено N Stars"
+        // видят обе стороны (message.paid_message_stars). Ветка была утрачена при
+        // переписывании convert_messages.go в «server fixes 12» и восстановлена в
+        // раунде 54 — без неё у платных сообщений пропадает индикатор оплаты.
+        if m.PaidMessageStars > 0 {
+                msg.SetPaidMessageStars(m.PaidMessageStars)
+        }
         if !m.Media.IsZero() {
                 msg.SetMedia(tgMessageMedia(m.Media))
                 // invert_media 是 message 级标志，但存于媒体快照（免消息表列）：仅当有媒体时投影。
@@ -277,6 +284,25 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         out.SetTransactionID(action.TransactionID)
                 }
                 return out
+        case domain.MessageServiceActionGiftTon:
+                // messageActionGiftTon#a8a3c699 (раунд 54): TON-грант от системного
+                // отправителя 777000. Клиент рендерит "sent you a gift for N TON
+                // (~ $X)" — цена считается по crypto-полям (всегда заданы), фиат
+                // Currency/Amount — эквивалент для скобок.
+                action := m.ServiceAction.GiftTon
+                if action == nil || action.CryptoCurrency == "" || action.CryptoAmount <= 0 || action.Currency == "" || action.Amount <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                out := &tg.MessageActionGiftTon{
+                        Currency:       action.Currency,
+                        Amount:         action.Amount,
+                        CryptoCurrency: action.CryptoCurrency,
+                        CryptoAmount:   action.CryptoAmount,
+                }
+                if !msg.Out && action.TransactionID != "" {
+                        out.SetTransactionID(action.TransactionID)
+                }
+                return out
         case domain.MessageServiceActionStarGiftUnique:
                 // Раунд 20: проекция с учётом зрителя — владелец не видит
                 // offer_min_stars (кнопку «Предложить сделку») ни на одном экране
@@ -313,6 +339,21 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         })
                 }
                 return out
+        case domain.MessageServiceActionPaidMessagesRefunded:
+                // messageActionPaidMessagesRefunded#ac1f1fcd: владелец платы вернул
+                // плательщику звёзды за сообщения чата (toggleNoPaidMessagesException
+                // с refund_charged=true). Официальные клиенты рисуют сервисное
+                // сообщение о возврате в самом диалоге. Ветка была утрачена при
+                // переписывании «server fixes 12» и восстановлена в раунде 54:
+                // без неё сервисное сообщение проектируется в MessageActionEmpty.
+                action := m.ServiceAction.PaidMessagesRefunded
+                if action == nil || action.Stars <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                return &tg.MessageActionPaidMessagesRefunded{
+                        Count: action.Count,
+                        Stars: action.Stars,
+                }
         default:
                 return &tg.MessageActionEmpty{}
         }

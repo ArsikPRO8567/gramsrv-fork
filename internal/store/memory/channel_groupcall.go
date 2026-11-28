@@ -21,6 +21,12 @@ func (s *ChannelStore) SetActiveCall(_ context.Context, channelID, callID, callA
 	return ch, nil
 }
 
+// AppendGiftServiceMessage (раунд 54) — сервисное сообщение о зачислении
+// звёзд/TON админ-выдачей (messageActionGiftStars / messageActionGiftTon).
+func (s *ChannelStore) AppendGiftServiceMessage(_ context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error) {
+	return s.appendServiceMessageLocked(channelID, senderUserID, date, action)
+}
+
 // AppendCallServiceMessage 生成群通话服务消息（带频道 pts）。
 func (s *ChannelStore) AppendCallServiceMessage(_ context.Context, channelID, senderUserID int64, date int, action domain.ChannelMessageAction) (domain.SendChannelMessageResult, error) {
 	return s.appendServiceMessageLocked(channelID, senderUserID, date, action)

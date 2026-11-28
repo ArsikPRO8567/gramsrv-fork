@@ -604,6 +604,11 @@ const (
         // получатель платы снял её (account.toggleNoPaidMessagesException с
         // refund_charged=true) и вернул плательщику все звёзды за сообщения чата.
         MessageServiceActionPaidMessagesRefunded MessageServiceActionKind = "paid_messages_refunded"
+        // MessageServiceActionGiftTon 映射 messageActionGiftTon#a8a3c699：TON-грант
+        // (админ-выдача/внутреннее начисление) в диалоге с отправителем 777000.
+        // Раунд 54: клиент OwpenGram знает конструктор (TLRPC.TL_messageActionGiftTon)
+        // и рендерит «sent you a gift for N TON (~ $X)».
+        MessageServiceActionGiftTon MessageServiceActionKind = "gift_ton"
 )
 
 // MessagePhoneCallAction 是 messageActionPhoneCall 的协议中立载荷。
@@ -692,6 +697,10 @@ type MessageServiceAction struct {
         NoForwards            *MessageNoForwardsAction            `json:"no_forwards,omitempty"`
         StarGift              *MessageStarGiftAction              `json:"star_gift,omitempty"`
         GiftStars             *MessageGiftStarsAction             `json:"gift_stars,omitempty"`
+        // GiftTon — messageActionGiftTon (раунд 54): TON-грант от системного
+        // отправителя; Amount — фиат-эквивалент в мелких единицах Currency,
+        // CryptoAmount — нанотоны.
+        GiftTon               *MessageGiftTonAction               `json:"gift_ton,omitempty"`
         StarGiftUnique        *MessageStarGiftUniqueAction        `json:"star_gift_unique,omitempty"`
         StarGiftOffer         *MessageStarGiftOfferAction         `json:"star_gift_offer,omitempty"`
         StarGiftOfferDeclined *MessageStarGiftOfferDeclinedAction `json:"star_gift_offer_declined,omitempty"`
@@ -728,6 +737,19 @@ type MessageGiftStarsAction struct {
         Stars         int64  `json:"stars"`
         TransactionID string `json:"transaction_id,omitempty"`
         BalanceAfter  int64  `json:"balance_after"`
+}
+
+// MessageGiftTonAction — протокол-нейтральный payload messageActionGiftTon
+// (раунд 54). Currency/Amount — фиат-эквивалент (например "USD" + центы);
+// CryptoCurrency="TON", CryptoAmount — нанотоны. BalanceAfter не кодируется в
+// TL — привязывает non-PTS updateStarsBalance к сообщению.
+type MessageGiftTonAction struct {
+        Currency        string `json:"currency"`
+        Amount          int64  `json:"amount"`
+        CryptoCurrency  string `json:"crypto_currency"`
+        CryptoAmount    int64  `json:"crypto_amount"`
+        TransactionID   string `json:"transaction_id,omitempty"`
+        BalanceAfter    int64  `json:"balance_after"`
 }
 
 // MessageStarGiftAction 是 messageActionStarGift 的协议中立载荷：内嵌礼物快照（贴纸/星价）

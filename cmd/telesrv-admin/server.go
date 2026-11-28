@@ -1527,6 +1527,12 @@ type grantStarsAPIRequest struct {
 	Confirm   bool   `json:"confirm"`
 	UserID    int64  `json:"user_id"`
 	Amount    int64  `json:"amount"`
+	// Раунд 54: расширенная выдача (валюта, тип транзакции, цель-канал,
+	// опциональный комментарий транзакции).
+	Currency        string `json:"currency,omitempty"`
+	TransactionType string `json:"transaction_type,omitempty"`
+	ChannelID       int64  `json:"channel_id,omitempty"`
+	Comment         string `json:"comment,omitempty"`
 }
 
 func (s *server) handleGrantStarsAPI(w http.ResponseWriter, r *http.Request) {
@@ -1535,9 +1541,13 @@ func (s *server) handleGrantStarsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := admin.GrantStarsRequest{
-		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "grant-stars"),
-		UserID:      body.UserID,
-		Amount:      body.Amount,
+		CommandMeta:     s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "grant-stars"),
+		UserID:          body.UserID,
+		Amount:          body.Amount,
+		Currency:        body.Currency,
+		TransactionType: body.TransactionType,
+		ChannelID:       body.ChannelID,
+		Comment:         body.Comment,
 	}
 	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/grant-stars", req)
 	writeCommandResultAPI(w, result, err)

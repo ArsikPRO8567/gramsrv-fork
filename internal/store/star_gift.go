@@ -151,6 +151,13 @@ type StarGiftLifecycleStore interface {
 	TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
 	// TonTransactionsByID 按公开交易 ID 批量读取本人 TON 流水（未知 ID 跳过）。
 	TonTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.TonTransaction, error)
+	// AdminCreditTon (раунд 54) — административная выдача TON (нанотоны) в
+	// пользовательский леджер с опциональным комментарием транзакции.
+	AdminCreditTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
+	// AdminCreditChannelStars / AdminCreditChannelTon (раунд 54) — выдача в
+	// канальный (канал/мегагруппа) леджер соответствующей валюты.
+	AdminCreditChannelStars(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
+	AdminCreditChannelTon(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
 	ChannelStarsBalance(ctx context.Context, channelID int64) (int64, error)
 	ChannelStarsTransactions(ctx context.Context, channelID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
 	// ChannelStarsTransactionsByID 按公开交易 ID 批量读取频道 Stars 流水。

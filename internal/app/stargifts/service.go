@@ -1021,6 +1021,35 @@ func (s *Service) TonBalance(ctx context.Context, userID int64) (int64, error) {
         return s.lifecycle.TonBalance(ctx, userID)
 }
 
+// AdminCreditTon (раунд 54) — административная выдача TON (нанотоны) в
+// пользовательский леджер. Возвращает новый баланс.
+func (s *Service) AdminCreditTon(ctx context.Context, userID, amount int64,
+	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+	if s == nil || s.lifecycle == nil {
+		return 0, domain.ErrStarGiftUnavailable
+	}
+	return s.lifecycle.AdminCreditTon(ctx, userID, amount, reason, peer, date, title, desc)
+}
+
+// AdminCreditChannelStars (раунд 54) — выдача звёзд в канальный леджер
+// (канал/мегагруппа).
+func (s *Service) AdminCreditChannelStars(ctx context.Context, channelID, amount int64,
+	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+	if s == nil || s.lifecycle == nil {
+		return 0, domain.ErrStarGiftUnavailable
+	}
+	return s.lifecycle.AdminCreditChannelStars(ctx, channelID, amount, reason, peer, date, title, desc)
+}
+
+// AdminCreditChannelTon (раунд 54) — выдача TON (нанотоны) в канальный леджер.
+func (s *Service) AdminCreditChannelTon(ctx context.Context, channelID, amount int64,
+	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+	if s == nil || s.lifecycle == nil {
+		return 0, domain.ErrStarGiftUnavailable
+	}
+	return s.lifecycle.AdminCreditChannelTon(ctx, channelID, amount, reason, peer, date, title, desc)
+}
+
 func (s *Service) TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
         if s == nil || s.lifecycle == nil {
                 return domain.TonTransactionPage{}, nil
