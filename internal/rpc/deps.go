@@ -1192,6 +1192,15 @@ type GiftsService interface {
         TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
         // TonTransactionsByID 按公开交易 ID 批量读取本人 TON 流水（ByID RPC）。
         TonTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.TonTransaction, error)
+        // Раунд 55: списание TON от имени 777000 (команды служебных аккаунтов:
+        // средства идут со счёта выбранного отправителя) и агрегат игры
+        // «Emoji Stake» (состояние + атомарный раунд со ставкой).
+        AdminDebitTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error)
+        AdminCreditTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        AdminCreditChannelStars(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        AdminCreditChannelTon(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error)
         IssuePurchaseForm(ctx context.Context, form domain.StarGiftPurchaseForm) (domain.StarGiftPurchaseForm, error)
         ValidatePurchaseForm(ctx context.Context, req domain.StarGiftPurchaseRequest) error
         Purchase(ctx context.Context, req domain.StarGiftPurchaseRequest) (domain.StarGiftPurchaseResult, error)

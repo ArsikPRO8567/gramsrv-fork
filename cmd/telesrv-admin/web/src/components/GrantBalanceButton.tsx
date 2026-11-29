@@ -1,17 +1,20 @@
 import { Check, CheckCircle2, CircleAlert, FileJson, Loader2, Play, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, errorMessage } from "../api";
 import { useI18n } from "../i18n";
-import type { CommandResult } from "../types";
+import type { CommandResult, ServiceAccountRow } from "../types";
 import { Alert, JsonBlock } from "./ui";
 
-// Раунд 54: выдача Stars/TON из панели управления. Валюта и тип транзакции
-// выбираются оператором (Fragment / Google Play / App Store / Реклама /
-// «Unknown User» 777000), комментарий транзакции опционален и не копируется
-// из причины аудита. Сервер сопровождает выдачу сервисным сообщением 777000
-// (messageActionGiftStars / messageActionGiftTon).
-const TRANSACTION_TYPES = ["telegram", "fragment", "google_play", "app_store", "ads"] as const;
+// Раунды 54–55: выдача Stars/TON из панели управления. Валюта и тип транзакции
+// выбираются оператором (Fragment / Google Play / App Store / Реклама / Бот для
+// покупки звёзд / «Unknown User»), комментарий транзакции опционален и не
+// копируется из причины аудита. Для «Unknown User» можно выбрать отправителя —
+// любой аккаунт с флагом service_account (по умолчанию 777000). Сервер
+// сопровождает выдачу сервисным сообщением
+// (messageActionGiftStars / messageActionGiftTon) от выбранного отправителя с
+// ценами продуктивного сервера и transaction_id транзакции леджера.
+const TRANSACTION_TYPES = ["telegram", "fragment", "google_play", "app_store", "ads", "bot"] as const;
 const TON_UNIT = 1_000_000_000;
 const TON_MAX = 1_000_000; // 1e15 нанотонов — серверный потолок
 const STARS_MAX = 1_000_000_000;
@@ -52,6 +55,15 @@ export function GrantBalanceButton({
   const [result, setResult] = useState<CommandResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Раунд 55: отправитель «неизвестного пользователя» — аккаунты с флагом
+  // service_account (GET /api/service-accounts); 0 = 777000.
+  const [senderID, setSenderID] = useState(0);
+  const [serviceAccounts, setServiceAccounts] = useState<ServiceAccountRow[]>([]);
+
+  useEffect(() => {
+    if (txType !== "telegram" || !open || serviceAccounts.length > 0) return;
+    api.serviceAccounts().then((res) => setServiceAccounts(res.rows ?? [])).catch(() => setServiceAccounts([]));
+  }, [txType, open, serviceAccounts.length]);
 
   function reset() {
     setReason("");
@@ -72,6 +84,9 @@ export function GrantBalanceButton({
       body.channel_id = channelId;
     } else {
       body.user_id = userId;
+    }
+    if (txType === "telegram" && senderID) {
+      body.sender_user_id = senderID;
     }
     const commentText = comment.trim();
     if (commentText) {
@@ -111,7 +126,7 @@ export function GrantBalanceButton({
     } catch (err) {
       return { payload_error: errorMessage(err) };
     }
-  }, [open, currency, txType, units, comment]);
+  }, [open, currency, txType, units, comment, senderID]);
 
   return (
     <>
@@ -156,9 +171,24 @@ export function GrantBalanceButton({
                     <option value="google_play">{t("grant.txGooglePlay")}</option>
                     <option value="app_store">{t("grant.txAppStore")}</option>
                     <option value="ads">{t("grant.txAds")}</option>
+                    <option value="bot">{t("grant.txBot")}</option>
                   </select>
                 </label>
               </div>
+              {txType === "telegram" && (
+                <label className="form-field">
+                  <span>{t("grant.sender")}</span>
+                  <select value={String(senderID)} onChange={(event) => { setSenderID(Number(event.target.value)); setResult(null); }}>
+                    <option value="0">{t("grant.senderDefault")}</option>
+                    {serviceAccounts.map((row) => (
+                      <option key={row.ID} value={row.ID}>
+                        {row.ID}{row.Bot ? " · bot" : ""}{row.Username ? ` · @${row.Username}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <small className="bot-create-note">{t("grant.senderHint")}</small>
+                </label>
+              )}
               <label className="form-field">
                 <span>{currency === "ton" ? t("grant.amountTon") : t("grant.amountStars")}</span>
                 <input

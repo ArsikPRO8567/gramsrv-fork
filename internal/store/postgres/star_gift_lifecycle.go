@@ -2,8 +2,10 @@ package postgres
 
 import (
         "context"
+        "crypto/rand"
         "crypto/sha256"
         "encoding/binary"
+        "encoding/hex"
         "errors"
         "fmt"
         "sort"
@@ -3061,13 +3063,18 @@ func scanStarsTransactionsByID(rows pgx.Rows, ids []string) ([]domain.StarsTrans
 
 // insertAdminLedgerTxnText 写一条带 title/description（раунд 54，админ-комментарий
 // транзакции）的用户流水 (ton_transactions; колонка суммы — amount_nanoton)。
+// Раунд 55: возвращает публичный transaction_id записанной строки — сервисное
+// сообщение messageActionGiftTon должно ссылаться на реальную транзакцию.
 func insertAdminLedgerTxnText(ctx context.Context, tx pgx.Tx, ownerID, amount int64,
-        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) error {
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (string, error) {
         transactionID := domain.NewStarsTransactionID(true)
         _, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,peer_type,peer_id,date,transaction_id,title,description)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, ownerID, amount, string(reason), nullableStarGiftPeerType(peer),
                 nullableStarGiftPeerID(peer), date, transactionID, title, desc)
-        return err
+        if err != nil {
+                return "", err
+        }
+        return transactionID, nil
 }
 
 // adminLedgerTable — сводка целевой таблицы леджера для adminCreditChannelLedger.
@@ -3077,15 +3084,17 @@ type adminLedgerTable struct {
         ton         bool
 }
 
-// AdminCreditTon (раунд 54) — административная выдача TON в пользовательский
-// леджер: ensure-грант (ленивая инициализация баланса) + кредит + строка
-// ton_transactions с опциональным комментарием. Атомарно одной транзакцией.
+// AdminCreditTon (раунд 54; раунд 55 возвращает публичный transaction_id) —
+// административная выдача TON в пользовательский леджер: ensure-грант (ленивая
+// инициализация баланса) + кредит + строка ton_transactions с опциональным
+// комментарием. Атомарно одной транзакцией.
 func (s *StarGiftLifecycleStore) AdminCreditTon(ctx context.Context, userID, amount int64,
-        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
         if userID <= 0 || amount <= 0 {
-                return 0, domain.ErrStarsInvalidAmount
+                return 0, "", domain.ErrStarsInvalidAmount
         }
         var balance int64
+        var transactionID string
         err := withTx(ctx, s.db, "admin credit ton", func(tx pgx.Tx) error {
                 if _, err := s.ensureTonGrantTx(ctx, tx, userID, date); err != nil {
                         return err
@@ -3094,46 +3103,82 @@ func (s *StarGiftLifecycleStore) AdminCreditTon(ctx context.Context, userID, amo
 WHERE user_id=$1 RETURNING balance_nanoton`, userID, amount).Scan(&balance); err != nil {
                         return err
                 }
-                return insertAdminLedgerTxnText(ctx, tx, userID, amount, reason, peer, date, title, desc)
+                id, err := insertAdminLedgerTxnText(ctx, tx, userID, amount, reason, peer, date, title, desc)
+                transactionID = id
+                return err
         })
         if err != nil {
-                return 0, err
+                return 0, "", err
         }
-        return balance, nil
+        return balance, transactionID, nil
 }
 
-// AdminCreditChannelStars (раунд 54) — выдача звёзд в канальный/групповой
-// леджер (channel_stars_balances + channel_stars_transactions). Actor в
-// транзакции — системный аккаунт 777000: колонка NOT NULL, а выдача не
-// привязана к учётке администратора, выполнявшего команду.
+// AdminDebitTon (раунд 55) — списание TON с пользовательского леджера от имени
+// 777000: атомарная проверка остатка (BALANCE_TOO_LOW при недостатке) + строка
+// ton_transactions. Используется командами служебных аккаунтов, когда
+// отправителем средств назначен обычный аккаунт.
+func (s *StarGiftLifecycleStore) AdminDebitTon(ctx context.Context, userID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
+        if userID <= 0 || amount <= 0 {
+                return 0, "", domain.ErrStarsInvalidAmount
+        }
+        var balance int64
+        var transactionID string
+        err := withTx(ctx, s.db, "admin debit ton", func(tx pgx.Tx) error {
+                if _, err := s.ensureTonGrantTx(ctx, tx, userID, date); err != nil {
+                        return err
+                }
+                if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
+WHERE user_id=$1 AND balance_nanoton>=$2 RETURNING balance_nanoton`, userID, amount).Scan(&balance); err != nil {
+                        if errors.Is(err, pgx.ErrNoRows) {
+                                return domain.ErrStarsInsufficient
+                        }
+                        return err
+                }
+                id, err := insertAdminLedgerTxnText(ctx, tx, userID, -amount, reason, peer, date, title, desc)
+                transactionID = id
+                return err
+        })
+        if err != nil {
+                return 0, "", err
+        }
+        return balance, transactionID, nil
+}
+
+// AdminCreditChannelStars (раунд 54; раунд 55 возвращает transaction_id) —
+// выдача звёзд в канальный/групповой леджер (channel_stars_balances +
+// channel_stars_transactions). Actor в транзакции — системный аккаунт 777000:
+// колонка NOT NULL, а выдача не привязана к учётке администратора, выполнявшего
+// команду.
 func (s *StarGiftLifecycleStore) AdminCreditChannelStars(ctx context.Context, channelID, amount int64,
-        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
         return s.adminCreditChannelLedger(ctx, adminLedgerTable{name: "channel_stars_transactions", ownerColumn: "channel_id"},
                 "channel_stars_balances", "balance", false, channelID, amount, reason, peer, date, title, desc)
 }
 
-// AdminCreditChannelTon (раунд 54) — TON-аналог по channel_ton_* таблицам
-// (баланс в нанотонах).
+// AdminCreditChannelTon (раунд 54; раунд 55 возвращает transaction_id) —
+// TON-аналог по channel_ton_* таблицам (баланс в нанотонах).
 func (s *StarGiftLifecycleStore) AdminCreditChannelTon(ctx context.Context, channelID, amount int64,
-        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
         return s.adminCreditChannelLedger(ctx, adminLedgerTable{name: "channel_ton_transactions", ownerColumn: "channel_id", ton: true},
                 "channel_ton_balances", "balance_nanoton", true, channelID, amount, reason, peer, date, title, desc)
 }
 
 func (s *StarGiftLifecycleStore) adminCreditChannelLedger(ctx context.Context, table adminLedgerTable,
         balanceTable, balanceColumn string, ton bool, channelID, amount int64,
-        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
         if channelID <= 0 || amount <= 0 {
-                return 0, domain.ErrStarsInvalidAmount
+                return 0, "", domain.ErrStarsInvalidAmount
         }
         var balance int64
+        var transactionID string
         err := withTx(ctx, s.db, "admin credit channel ledger", func(tx pgx.Tx) error {
                 if err := tx.QueryRow(ctx, `INSERT INTO `+balanceTable+`(`+table.ownerColumn+`,`+balanceColumn+`) VALUES($1,$2)
 ON CONFLICT(`+table.ownerColumn+`) DO UPDATE SET `+balanceColumn+`=`+balanceTable+`.`+balanceColumn+`+EXCLUDED.`+balanceColumn+`,updated_at=now()
 RETURNING `+balanceColumn, channelID, amount).Scan(&balance); err != nil {
                         return err
                 }
-                transactionID := domain.NewStarsTransactionID(ton)
+                transactionID = domain.NewStarsTransactionID(ton)
                 amountColumn := "amount"
                 if ton {
                         amountColumn = "amount_nanoton"
@@ -3144,9 +3189,120 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, channelID, domain.OfficialSystemUserID,
                 return err
         })
         if err != nil {
-                return 0, err
+                return 0, "", err
         }
-        return balance, nil
+        return balance, transactionID, nil
+}
+
+// EmojiStakeGame (раунд 55) — состояние игры «Emoji Stake» с ленивым созданием:
+// у нового игрока строка отсутствует — она создаётся с новым game_hash (меню
+// игры всегда выдаёт валидный hash раунда).
+func (s *StarGiftLifecycleStore) EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error) {
+        if userID <= 0 {
+                return domain.EmojiStakeState{}, domain.ErrEmojiStakeInvalid
+        }
+        var row domain.EmojiStakeState
+        err := s.db.QueryRow(ctx, `SELECT user_id,game_hash,prev_stake,current_streak,
+COALESCE(EXTRACT(EPOCH FROM updated_at)::bigint, 0) FROM emoji_stake_state WHERE user_id=$1`, userID).
+                Scan(&row.UserID, &row.GameHash, &row.PrevStake, &row.CurrentStreak, &row.UpdatedAt)
+        if err == nil {
+                return row, nil
+        }
+        if !errors.Is(err, pgx.ErrNoRows) {
+                return domain.EmojiStakeState{}, fmt.Errorf("emoji stake state: %w", err)
+        }
+        hash, err := newEmojiStakeGameHash()
+        if err != nil {
+                return domain.EmojiStakeState{}, err
+        }
+        _, err = s.db.Exec(ctx, `INSERT INTO emoji_stake_state(user_id,game_hash,prev_stake,current_streak,updated_at)
+VALUES($1,$2,0,0,to_timestamp($3))
+ON CONFLICT(user_id) DO NOTHING`, userID, hash, now)
+        if err != nil {
+                return domain.EmojiStakeState{}, fmt.Errorf("emoji stake state create: %w", err)
+        }
+        // Гонка двух первых чтений: перечитываем строку, чтобы вернуть hash победителя.
+        err = s.db.QueryRow(ctx, `SELECT user_id,game_hash,prev_stake,current_streak,
+COALESCE(EXTRACT(EPOCH FROM updated_at)::bigint, 0) FROM emoji_stake_state WHERE user_id=$1`, userID).
+                Scan(&row.UserID, &row.GameHash, &row.PrevStake, &row.CurrentStreak, &row.UpdatedAt)
+        if err != nil {
+                return domain.EmojiStakeState{}, fmt.Errorf("emoji stake state reload: %w", err)
+        }
+        return row, nil
+}
+
+// EmojiStakeSettle (раунд 55) — атомарный раунд «Emoji Stake»: ensure-грант
+// TON-баланса, атомарное списание ставки (BALANCE_TOO_LOW при недостатке),
+// опциональное зачисление выигрыша (обе строки с заголовком «Emoji Stake» и
+// peer 777000) и ротация состояния с новым game_hash.
+func (s *StarGiftLifecycleStore) EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error) {
+        if req.UserID <= 0 || req.StakeNanoton <= 0 || req.PayoutNanoton < 0 || req.DiceValue < domain.DiceRollMin ||
+                req.DiceValue > domain.DiceRollMax || req.Reason == "" || req.Title == "" || req.Date <= 0 {
+                return domain.EmojiStakeResult{}, domain.ErrEmojiStakeInvalid
+        }
+        newHash, err := newEmojiStakeGameHash()
+        if err != nil {
+                return domain.EmojiStakeResult{}, err
+        }
+        var result domain.EmojiStakeResult
+        err = withTx(ctx, s.db, "emoji stake settle", func(tx pgx.Tx) error {
+                if _, err := s.ensureTonGrantTx(ctx, tx, req.UserID, req.Date); err != nil {
+                        return err
+                }
+                // Списание ставки: атомарная проверка остатка — 0 строк (ErrNoRows)
+                // означает недостаток средств (BALANCE_TOO_LOW в rpc-маппинге).
+                var balanceAfter int64
+                if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
+WHERE user_id=$1 AND balance_nanoton>=$2 RETURNING balance_nanoton`, req.UserID, req.StakeNanoton).Scan(&balanceAfter); err != nil {
+                        if errors.Is(err, pgx.ErrNoRows) {
+                                return domain.ErrEmojiStakeInsufficient
+                        }
+                        return err
+                }
+                // Строка списания от имени 777000 (id строки вернём вызывающей стороне).
+                debitPeer := domain.Peer{Type: domain.PeerTypeUser, ID: domain.OfficialSystemUserID}
+                debitID, err := insertAdminLedgerTxnText(ctx, tx, req.UserID, -req.StakeNanoton, req.Reason, debitPeer, req.Date, req.Title, "")
+                if err != nil {
+                        return err
+                }
+                // Выигрыш зачисляется от имени 777000 той же транзакцией.
+                creditID := ""
+                if req.PayoutNanoton > 0 {
+                        id, err := insertAdminLedgerTxnText(ctx, tx, req.UserID, req.PayoutNanoton, req.Reason, debitPeer, req.Date, req.Title, "")
+                        if err != nil {
+                                return err
+                        }
+                        creditID = id
+                }
+                // Серия: победа продлевает, проигрыш сбрасывает.
+                streak := 0
+                if req.PayoutNanoton > 0 {
+                        if err := tx.QueryRow(ctx, `SELECT COALESCE(current_streak, 0) FROM emoji_stake_state WHERE user_id=$1`, req.UserID).Scan(&streak); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+                                return err
+                        }
+                        streak++
+                }
+                if _, err := tx.Exec(ctx, `INSERT INTO emoji_stake_state(user_id,game_hash,prev_stake,current_streak,updated_at)
+VALUES($1,$2,$3,$4,now())
+ON CONFLICT(user_id) DO UPDATE SET game_hash=EXCLUDED.game_hash,prev_stake=EXCLUDED.prev_stake,
+current_streak=EXCLUDED.current_streak,updated_at=now()`, req.UserID, newHash, req.StakeNanoton, streak); err != nil {
+                        return err
+                }
+                result = domain.EmojiStakeResult{
+                        State: domain.EmojiStakeState{
+                                UserID: req.UserID, GameHash: newHash, PrevStake: req.StakeNanoton,
+                                CurrentStreak: streak, UpdatedAt: req.Date,
+                        },
+                        PayoutNanoton: req.PayoutNanoton,
+                        DebitID:       debitID,
+                        CreditID:      creditID,
+                }
+                return nil
+        })
+        if err != nil {
+                return domain.EmojiStakeResult{}, err
+        }
+        return result, nil
 }
 
 func lifecycleCommandRandomID(parts ...any) int64 {
@@ -3156,6 +3312,17 @@ func lifecycleCommandRandomID(parts ...any) int64 {
                 return 1
         }
         return id
+}
+
+// newEmojiStakeGameHash (раунд 55) — свежий hash раунда «Emoji Stake»:
+// 32 hex-символа из криптографического источника. Клиент предъявляет hash
+// обратно в inputMediaStakeDice, поэтому предсказуемость недопустима.
+func newEmojiStakeGameHash() (string, error) {
+        buf := make([]byte, 16)
+        if _, err := rand.Read(buf); err != nil {
+                return "", fmt.Errorf("emoji stake game hash: %w", err)
+        }
+        return hex.EncodeToString(buf), nil
 }
 
 func validLifecyclePeer(peer domain.Peer) bool {

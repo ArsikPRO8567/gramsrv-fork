@@ -1003,6 +1003,8 @@
 
 .premium-catalog-compact { margin-top: 12px; }
 
+.premium-operations-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+
 .premium-operation-bar {
   display: grid;
   grid-template-columns: minmax(320px, 1fr) repeat(2, minmax(220px, 250px));

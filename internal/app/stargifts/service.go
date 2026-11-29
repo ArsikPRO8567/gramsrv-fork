@@ -1021,33 +1021,62 @@ func (s *Service) TonBalance(ctx context.Context, userID int64) (int64, error) {
         return s.lifecycle.TonBalance(ctx, userID)
 }
 
-// AdminCreditTon (раунд 54) — административная выдача TON (нанотоны) в
-// пользовательский леджер. Возвращает новый баланс.
+// AdminCreditTon (раунд 54; раунд 55 возвращает публичный transaction_id
+// записанной строки — сервисное сообщение привязывается к транзакции).
 func (s *Service) AdminCreditTon(ctx context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminCreditTon(ctx, userID, amount, reason, peer, date, title, desc)
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
+        if s == nil || s.lifecycle == nil {
+                return 0, "", domain.ErrStarGiftUnavailable
+        }
+        return s.lifecycle.AdminCreditTon(ctx, userID, amount, reason, peer, date, title, desc)
 }
 
-// AdminCreditChannelStars (раунд 54) — выдача звёзд в канальный леджер
-// (канал/мегагруппа).
+// AdminDebitTon (раунд 55) — списание TON с пользовательского леджера от имени
+// 777000 (команды служебных аккаунтов: средства со счёта отправителя).
+func (s *Service) AdminDebitTon(ctx context.Context, userID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
+        if s == nil || s.lifecycle == nil {
+                return 0, "", domain.ErrStarGiftUnavailable
+        }
+        return s.lifecycle.AdminDebitTon(ctx, userID, amount, reason, peer, date, title, desc)
+}
+
+// AdminCreditChannelStars (раунд 54; раунд 55 возвращает transaction_id) —
+// выдача звёзд в канальный леджер (канал/мегагруппа).
 func (s *Service) AdminCreditChannelStars(ctx context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminCreditChannelStars(ctx, channelID, amount, reason, peer, date, title, desc)
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
+        if s == nil || s.lifecycle == nil {
+                return 0, "", domain.ErrStarGiftUnavailable
+        }
+        return s.lifecycle.AdminCreditChannelStars(ctx, channelID, amount, reason, peer, date, title, desc)
 }
 
-// AdminCreditChannelTon (раунд 54) — выдача TON (нанотоны) в канальный леджер.
+// AdminCreditChannelTon (раунд 54; раунд 55 возвращает transaction_id) —
+// выдача TON (нанотоны) в канальный леджер.
 func (s *Service) AdminCreditChannelTon(ctx context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminCreditChannelTon(ctx, channelID, amount, reason, peer, date, title, desc)
+        reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
+        if s == nil || s.lifecycle == nil {
+                return 0, "", domain.ErrStarGiftUnavailable
+        }
+        return s.lifecycle.AdminCreditChannelTon(ctx, channelID, amount, reason, peer, date, title, desc)
+}
+
+// EmojiStakeGame (раунд 55) — состояние игры «Emoji Stake» с ленивым созданием
+// состояния (первое открытие меню игры выдаёт свежий game_hash).
+func (s *Service) EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error) {
+        if s == nil || s.lifecycle == nil {
+                return domain.EmojiStakeState{}, domain.ErrStarGiftUnavailable
+        }
+        return s.lifecycle.EmojiStakeGame(ctx, userID, now)
+}
+
+// EmojiStakeSettle (раунд 55) — атомарный раунд «Emoji Stake»: списание ставки
+// и зачисление выигрыша от имени 777000 (заголовок «Emoji Stake»).
+func (s *Service) EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error) {
+        if s == nil || s.lifecycle == nil {
+                return domain.EmojiStakeResult{}, domain.ErrStarGiftUnavailable
+        }
+        return s.lifecycle.EmojiStakeSettle(ctx, req)
 }
 
 func (s *Service) TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {

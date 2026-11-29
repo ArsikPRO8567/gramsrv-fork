@@ -555,6 +555,40 @@ LIMIT $1`, domain.MaxStarGiftCatalogSize)
 	return out, rows.Err()
 }
 
+// ServiceAccountRow — аккаунт с флагом service_account (миграция 0200):
+// кандидат отправителя «неизвестного пользователя» в выдаче звёзд/TON.
+type ServiceAccountRow struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Bot       bool   `json:"bot"`
+}
+
+// ServiceAccounts (раунд 55) — список аккаунтов с флагом service_account
+// (не удалённых), до 200 строк по возрастанию id.
+func (s *readStore) ServiceAccounts(ctx context.Context) ([]ServiceAccountRow, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT id, COALESCE(username, ''), COALESCE(first_name, ''), COALESCE(last_name, ''), is_bot
+FROM users
+WHERE service_account AND COALESCE(deleted, false) = false
+ORDER BY id
+LIMIT 200`)
+	if err != nil {
+		return nil, fmt.Errorf("list service accounts: %w", err)
+	}
+	defer rows.Close()
+	out := make([]ServiceAccountRow, 0)
+	for rows.Next() {
+		var row ServiceAccountRow
+		if err := rows.Scan(&row.ID, &row.Username, &row.FirstName, &row.LastName, &row.Bot); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (s *readStore) SearchAccounts(ctx context.Context, q string) ([]AccountRow, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {

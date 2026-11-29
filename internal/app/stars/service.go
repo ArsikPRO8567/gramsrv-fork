@@ -108,6 +108,18 @@ func (s *Service) CreditFlags(ctx context.Context, userID, amount int64, reason 
         return s.store.CreditFlags(ctx, userID, amount, reason, peer, int(s.now().Unix()), "", "", flags)
 }
 
+// CreditWithTransactionID (раунд 55) — кредит с заранее заданным публичным
+// transaction_id и опциональным описанием транзакции: админ-выдача звёзд
+// привязывает сервисное сообщение messageActionGiftStars к строке леджера.
+func (s *Service) CreditWithTransactionID(ctx context.Context, userID, amount int64,
+        reason domain.StarsTransactionReason, peer domain.Peer, title, desc, transactionID string) (domain.StarsBalance, error) {
+        if amount <= 0 {
+                return domain.StarsBalance{}, domain.ErrStarsInvalidAmount
+        }
+        return s.store.CreditFlags(ctx, userID, amount, reason, peer, int(s.now().Unix()), title, desc,
+                domain.StarsLedgerFlags{TransactionID: transactionID})
+}
+
 // Debit 从账号扣款（amount>0），余额不足返回 domain.ErrStarsInsufficient。
 // 先确保起始授予已应用，避免新账号在尚未首读余额前借记被误判余额不足。
 func (s *Service) Debit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error) {

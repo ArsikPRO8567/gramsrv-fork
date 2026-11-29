@@ -37,6 +37,11 @@ func folderIDInvalidErr() error { return tgerr.New(400, "FOLDER_ID_INVALID") }
 
 func pinnedTooMuchErr() error { return tgerr.New(400, "PINNED_DIALOGS_TOO_MUCH") }
 
+// emojiStakeRoundExpiredErr (раунд 55) — inputMediaStakeDice с game_hash,
+// который не совпадает с текущим раундом игрока «Emoji Stake» (устарел после
+// предыдущей ставки или выдан другому игроку).
+func emojiStakeRoundExpiredErr() error { return tgerr.New(400, "GAME_HASH_INVALID") }
+
 // savedPinnedTooMuchErr 是收藏夹子会话置顶超限（messages.toggleSavedDialogPin /
 // reorderPinnedSavedDialogs，官方错误码 PINNED_TOO_MUCH）。
 func savedPinnedTooMuchErr() error { return tgerr.New(400, "PINNED_TOO_MUCH") }

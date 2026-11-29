@@ -83,7 +83,18 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 		if m.Dice == nil {
 			return &tg.MessageMediaEmpty{}
 		}
-		return &tg.MessageMediaDice{Value: m.Dice.Value, Emoticon: m.Dice.Emoticon}
+		// Раунд 55: Emoji Stake — ставка несёт game_outcome
+		// (messages.emojiGameOutcome#da2ad647: seed, stake_ton_amount,
+		// ton_amount) на flags.0; обычные кубики флаг не выставляют.
+		out := &tg.MessageMediaDice{Value: m.Dice.Value, Emoticon: m.Dice.Emoticon}
+		if m.Dice.StakeNanoton > 0 || len(m.Dice.ServerSeed) > 0 {
+			out.SetGameOutcome(tg.MessagesEmojiGameOutcome{
+				Seed:           m.Dice.ServerSeed,
+				StakeTonAmount: m.Dice.StakeNanoton,
+				TonAmount:      m.Dice.PayoutNanoton,
+			})
+		}
+		return out
 	case domain.MessageMediaKindPoll:
 		if m.Poll == nil {
 			return &tg.MessageMediaEmpty{}

@@ -143,6 +143,10 @@ const (
         // StarsReasonAds — реклама（广告）：官方服务器用该类型承载广告平台的
         // 收入/支出流水（tg 侧对手方为 starsTransactionPeerAds）。
         StarsReasonAds StarsTransactionReason = "ads"
+        // StarsReasonEmojiStake (раунд 55) — раунд игры «Emoji Stake»: списание
+        // ставки и зачисление выигрыша в TON-леджере от имени 777000 (заголовок
+        // «Emoji Stake»). Пишется только в TON-леджер.
+        StarsReasonEmojiStake StarsTransactionReason = "emoji_stake"
 )
 
 // StarsTransaction 是一条账本流水。amount 带符号：贷记 > 0（含收取），借记 < 0。

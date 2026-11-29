@@ -7,10 +7,15 @@ import (
 )
 
 func (r *Router) onMessagesGetEmojiGameInfo(ctx context.Context) (tg.MessagesEmojiGameInfoClass, error) {
-	if _, _, err := r.currentUserID(ctx); err != nil {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
 		return nil, internalErr()
 	}
-	return &tg.MessagesEmojiGameUnavailable{}, nil
+	// Раунд 55: игра «Emoji Stake» (Layer 221) в диалоге с 777000. Возвращаем
+	// messages.emojiGameDiceInfo с hash раунда, предыдущей ставкой, серией
+	// побед и параметрами выплат; недоступность — messages.emojiGameUnavailable
+	// (деплой без леджера).
+	return r.emojiStakeInfo(ctx, userID)
 }
 
 func (r *Router) onMessagesGetGameHighScores(ctx context.Context, req *tg.MessagesGetGameHighScoresRequest) (*tg.MessagesHighScores, error) {

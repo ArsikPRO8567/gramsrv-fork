@@ -13,10 +13,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
-import { UserPicker } from "../components/EntityPicker";
+import { BotPicker, ChannelPicker, UserPicker } from "../components/EntityPicker";
+import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Alert, Badge, EmptyRow, PageFrame, SectionHead } from "../components/ui";
 import { useI18n } from "../i18n";
-import type { AccountRow, PremiumPlan } from "../types";
+import type { AccountRow, BotRow, ChannelRow, PremiumPlan } from "../types";
 
 function newPlan(label: string): PremiumPlan {
   return {
@@ -58,6 +59,12 @@ export function PremiumPlansPage() {
   const [premiumMonths, setPremiumMonths] = useState("1");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // Раунд 55: расширенная выдача звёзд/TON произвольной цели (аккаунт, бот,
+  // канал или группа) — GrantBalanceButton с полным набором настроек.
+  const [grantKind, setGrantKind] = useState<"account" | "bot" | "channel" | "group">("account");
+  const [grantAccount, setGrantAccount] = useState<AccountRow | null>(null);
+  const [grantBot, setGrantBot] = useState<BotRow | null>(null);
+  const [grantChannel, setGrantChannel] = useState<ChannelRow | null>(null);
 
   const parsedStars = Number(starsAmount);
   const parsedMonths = Number(premiumMonths);
@@ -218,6 +225,45 @@ export function PremiumPlansPage() {
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="surface premium-operations-compact">
+        <SectionHead title={t("premium.grantBalance")} text={t("premium.grantBalanceHint")} />
+        <div className="premium-operation-bar">
+          <div className="premium-account-picker">
+            <label className="form-field">
+              <span>{t("premium.target")}</span>
+              <select value={grantKind} onChange={(event) => {
+                setGrantKind(event.target.value as typeof grantKind);
+                setGrantAccount(null);
+                setGrantBot(null);
+                setGrantChannel(null);
+              }}>
+                <option value="account">{t("premium.targetAccount")}</option>
+                <option value="bot">{t("premium.targetBot")}</option>
+                <option value="channel">{t("premium.targetChannel")}</option>
+                <option value="group">{t("premium.targetGroup")}</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        {grantKind === "account" && (
+          <UserPicker variant="dropdown" label={t("premium.targetAccount")} value={grantAccount} onChange={setGrantAccount} />
+        )}
+        {grantKind === "bot" && (
+          <BotPicker label={t("premium.targetBot")} value={grantBot} onChange={setGrantBot} />
+        )}
+        {(grantKind === "channel" || grantKind === "group") && (
+          <ChannelPicker label={grantKind === "channel" ? t("premium.targetChannel") : t("premium.targetGroup")}
+            value={grantChannel} onChange={setGrantChannel} />
+        )}
+        <div className="premium-operations-actions">
+          <GrantBalanceButton
+            label={t("premium.grantBalance")}
+            userId={grantKind === "account" ? grantAccount?.ID : grantKind === "bot" ? grantBot?.ID : undefined}
+            channelId={grantKind === "channel" || grantKind === "group" ? grantChannel?.ID : undefined}
+          />
         </div>
       </section>
 

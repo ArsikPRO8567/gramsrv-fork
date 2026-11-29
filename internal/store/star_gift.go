@@ -151,13 +151,27 @@ type StarGiftLifecycleStore interface {
 	TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
 	// TonTransactionsByID 按公开交易 ID 批量读取本人 TON 流水（未知 ID 跳过）。
 	TonTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.TonTransaction, error)
-	// AdminCreditTon (раунд 54) — административная выдача TON (нанотоны) в
-	// пользовательский леджер с опциональным комментарием транзакции.
-	AdminCreditTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
-	// AdminCreditChannelStars / AdminCreditChannelTon (раунд 54) — выдача в
-	// канальный (канал/мегагруппа) леджер соответствующей валюты.
-	AdminCreditChannelStars(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
-	AdminCreditChannelTon(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, error)
+	// AdminCreditTon (раунд 54; раунд 55 возвращает публичный transaction_id
+	// строки) — административная выдача TON (нанотоны) в пользовательский
+	// леджер с опциональным комментарием транзакции.
+	AdminCreditTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+	// AdminDebitTon (раунд 55) — списание TON (нанотоны) с пользовательского
+	// леджера от имени 777000 (команды служебных аккаунтов, когда средства
+	// идут со счёта выбранного отправителя). Остаток проверяется атомарно;
+	// недостаток — domain.ErrStarsInsufficient.
+	AdminDebitTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+	// AdminCreditChannelStars / AdminCreditChannelTon (раунд 54; раунд 55
+	// возвращает transaction_id записанной строки) — выдача в канальный
+	// (канал/мегагруппа) леджер соответствующей валюты.
+	AdminCreditChannelStars(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+	AdminCreditChannelTon(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+	// EmojiStakeGame (раунд 55) — состояние игры «Emoji Stake» игрока с
+	// ленивым созданием строки: первое чтение выдаёт свежий game_hash раунда
+	// (клиент предъявляет его обратно в inputMediaStakeDice).
+	EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error)
+	// EmojiStakeSettle (раунд 55) — атомарный раунд «Emoji Stake»: списание
+	// ставки, зачисление выигрыша, ротация game_hash.
+	EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error)
 	ChannelStarsBalance(ctx context.Context, channelID int64) (int64, error)
 	ChannelStarsTransactions(ctx context.Context, channelID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
 	// ChannelStarsTransactionsByID 按公开交易 ID 批量读取频道 Stars 流水。

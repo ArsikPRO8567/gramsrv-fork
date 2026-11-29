@@ -486,9 +486,16 @@ type MessageVenue struct {
 
 // MessageDice 是互动 emoji（messageMediaDice）。Value 在发送落库时由服务端
 // 一次定值，此后对所有 viewer 与转发快照保持不变。
+// Раунд 55: Emoji Stake — ставка в диалоге с 777000 несёт game_outcome
+// (messages.emojiGameOutcome): ServerSeed — байты server seed раунда,
+// StakeNanoton — ставка, PayoutNanoton — выплата (0 = проигрыш). Для обычных
+// кубиков все три поля нулевые и флаг game_outcome не выставляется.
 type MessageDice struct {
-        Emoticon string `json:"emoticon"`
-        Value    int    `json:"value"`
+        Emoticon      string `json:"emoticon"`
+        Value         int    `json:"value"`
+        ServerSeed    []byte `json:"server_seed,omitempty"`
+        StakeNanoton  int64  `json:"stake_nanoton,omitempty"`
+        PayoutNanoton int64  `json:"payout_nanoton,omitempty"`
 }
 
 // MessageGeoLive 是实时位置（messageMediaGeoLive）。客户端按 message.date + Period
@@ -732,9 +739,14 @@ type MessageGiftPremiumAction struct {
 // it lets online push and offline difference attach the matching non-PTS
 // updateStarsBalance without querying mutable current state.
 type MessageGiftStarsAction struct {
+        // Currency/Amount — фиат в мелких единицах (USD + центы); раунд 55:
+        // CryptoCurrency="TON"/CryptoAmount — нанотоны (flags.0), цена в
+        // заголовке уведомления «0.63 TON (~ $1.87)».
         Currency      string `json:"currency"`
         Amount        int64  `json:"amount"`
         Stars         int64  `json:"stars"`
+        CryptoCurrency string `json:"crypto_currency,omitempty"`
+        CryptoAmount   int64  `json:"crypto_amount,omitempty"`
         TransactionID string `json:"transaction_id,omitempty"`
         BalanceAfter  int64  `json:"balance_after"`
 }

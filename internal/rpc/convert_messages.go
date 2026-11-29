@@ -270,6 +270,11 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
         case domain.MessageServiceActionStarGift:
                 return tgMessageActionStarGiftForViewer(m.ServiceAction.StarGift, msg.OwnerUserID)
         case domain.MessageServiceActionGiftStars:
+                // Раунд 55: формат продуктивного сервера — currency=USD в центах,
+                // crypto-пара TON в нанотонах (flags.0) как цена в заголовке,
+                // stars — количество звёзд, transaction_id (flags.1) — привязка
+                // к транзакции леджера. Без crypto-пары клиент рисовал
+                // «gift worth XTR N».
                 action := m.ServiceAction.GiftStars
                 if action == nil || action.Currency == "" || action.Amount <= 0 || action.Stars <= 0 {
                         return &tg.MessageActionEmpty{}
@@ -278,6 +283,10 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         Currency: action.Currency,
                         Amount:   action.Amount,
                         Stars:    action.Stars,
+                }
+                if action.CryptoCurrency != "" && action.CryptoAmount > 0 {
+                        out.SetCryptoCurrency(action.CryptoCurrency)
+                        out.SetCryptoAmount(action.CryptoAmount)
                 }
                 // Telegram only exposes the provider transaction id to the receiver.
                 if !msg.Out && action.TransactionID != "" {

@@ -355,6 +355,12 @@ func tgChannelMessageAction(action domain.ChannelMessageAction) tg.MessageAction
                         return &tg.MessageActionEmpty{}
                 }
                 out := &tg.MessageActionGiftStars{Currency: gift.Currency, Amount: gift.Amount, Stars: gift.Stars}
+                // Раунд 55: crypto-пара TON (flags.0) — цена в заголовке уведомления
+                // канала, как в личных сервисных сообщениях.
+                if gift.CryptoCurrency != "" && gift.CryptoAmount > 0 {
+                        out.SetCryptoCurrency(gift.CryptoCurrency)
+                        out.SetCryptoAmount(gift.CryptoAmount)
+                }
                 if gift.TransactionID != "" {
                         out.SetTransactionID(gift.TransactionID)
                 }

@@ -33,11 +33,15 @@ const (
 	AdminGrantTxAppStore   AdminGrantTransactionType = "app_store"
 	AdminGrantTxAds        AdminGrantTransactionType = "ads"
 	AdminGrantTxTelegram   AdminGrantTransactionType = "telegram"
+	// AdminGrantTxBot (раунд 55) — «Бот для покупки звёзд»: леджерный reason
+	// topup_bot проецируется в starsTransactionPeerPremiumBot (@PremiumBot).
+	AdminGrantTxBot AdminGrantTransactionType = "bot"
 )
 
 func (t AdminGrantTransactionType) Valid() bool {
 	switch t {
-	case AdminGrantTxFragment, AdminGrantTxGooglePlay, AdminGrantTxAppStore, AdminGrantTxAds, AdminGrantTxTelegram:
+	case AdminGrantTxFragment, AdminGrantTxGooglePlay, AdminGrantTxAppStore, AdminGrantTxAds,
+		AdminGrantTxTelegram, AdminGrantTxBot:
 		return true
 	}
 	return false
@@ -53,6 +57,10 @@ func (t AdminGrantTransactionType) Reason() StarsTransactionReason {
 		return StarsReasonTopupAppStore
 	case AdminGrantTxAds:
 		return StarsReasonAds
+	case AdminGrantTxBot:
+		// Раунд 55: «Бот для покупки звёзд» — тот же reason, что и у
+		// пополнения через @PremiumBot (starsTransactionPeerPremiumBot).
+		return StarsReasonTopupBot
 	case AdminGrantTxTelegram:
 		return StarsReasonAdjust
 	default:
@@ -61,10 +69,15 @@ func (t AdminGrantTransactionType) Reason() StarsTransactionReason {
 	}
 }
 
-// Peer — леджерный counterpart опущен: только "telegram" указывает реального
-// peer-пользователя 777000 («Unknown User»); остальные типы рисуются
-// клиентскими peer-конструкторами и идут с пустым peer.
-func (t AdminGrantTransactionType) Peer() Peer {
+// Peer — леджерный counterpart: тип "telegram" указывает выбранного
+// отправителя-сервисного аккаунта (по умолчанию 777000 — «Unknown User»);
+// остальные типы рисуются клиентскими peer-конструкторами и идут с пустым
+// peer. Раунд 55: отправитель «неизвестного пользователя» выбирается в
+// панели из аккаунтов с флагом service_account.
+func (t AdminGrantTransactionType) Peer(senderUserID int64) Peer {
+	if t == AdminGrantTxTelegram && senderUserID > 0 {
+		return Peer{Type: PeerTypeUser, ID: senderUserID}
+	}
 	if t == AdminGrantTxTelegram {
 		return Peer{Type: PeerTypeUser, ID: OfficialSystemUserID}
 	}
@@ -78,6 +91,9 @@ type AdminBalanceGrantRequest struct {
 	Currency        AdminGrantCurrency
 	TransactionType AdminGrantTransactionType
 	Amount          int64
-	Comment         string
-	Date            int
+	// SenderUserID (раунд 55) — сервисный аккаунт, от имени которого уходит
+	// сервисное сообщение и будет записана транзакция (0 = 777000).
+	SenderUserID int64
+	Comment      string
+	Date         int
 }

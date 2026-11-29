@@ -5,6 +5,16 @@ export type AccountUsername = {
   Active: boolean;
 };
 
+// Раунд 55: аккаунт с флагом service_account — кандидат отправителя
+// «неизвестного пользователя» в выдаче звёзд/TON.
+export type ServiceAccountRow = {
+  ID: number;
+  Username: string;
+  FirstName: string;
+  LastName: string;
+  Bot: boolean;
+};
+
 export type AccountRow = {
   ID: number;
   Phone: string;

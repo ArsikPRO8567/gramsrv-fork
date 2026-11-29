@@ -57,6 +57,9 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/logout", s.requireAuthAPI(http.HandlerFunc(s.handleAPILogout)))
 	mux.Handle("GET /api/session", s.requireAuthAPI(http.HandlerFunc(s.handleSession)))
 	mux.Handle("GET /api/dashboard", s.requireAuthAPI(http.HandlerFunc(s.handleDashboardAPI)))
+	// Раунд 55: список аккаунтов с флагом service_account — кандидаты
+	// отправителя «неизвестного пользователя» в выдаче звёзд/TON.
+	mux.Handle("GET /api/service-accounts", s.requireAuthAPI(http.HandlerFunc(s.handleServiceAccountsAPI)))
 	mux.Handle("GET /api/accounts", s.requireAuthAPI(http.HandlerFunc(s.handleAccountsAPI)))
 	mux.Handle("GET /api/accounts/{id}", s.requireAuthAPI(http.HandlerFunc(s.handleAccountDetailAPI)))
 	mux.Handle("GET /api/accounts/{id}/avatar", s.requireAuthAPI(http.HandlerFunc(s.handleAccountAvatarAPI)))
@@ -756,6 +759,19 @@ func (s *server) relayAdminJSON(w http.ResponseWriter, r *http.Request, method, 
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(raw)
+}
+
+func (s *server) handleServiceAccountsAPI(w http.ResponseWriter, r *http.Request) {
+	if s.read == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "read store is not configured")
+		return
+	}
+	rows, err := s.read.ServiceAccounts(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rows": rows})
 }
 
 func (s *server) handleAccountsAPI(w http.ResponseWriter, r *http.Request) {
@@ -1528,11 +1544,15 @@ type grantStarsAPIRequest struct {
 	UserID    int64  `json:"user_id"`
 	Amount    int64  `json:"amount"`
 	// Раунд 54: расширенная выдача (валюта, тип транзакции, цель-канал,
-	// опциональный комментарий транзакции).
+	// опциональный комментарий транзакции). Раунд 55: sender_user_id —
+	// служебный аккаунт (флаг service_account), от имени которого уходит
+	// сервисное сообщение и записывается транзакция «неизвестного
+	// пользователя»; 0 = 777000.
 	Currency        string `json:"currency,omitempty"`
 	TransactionType string `json:"transaction_type,omitempty"`
 	ChannelID       int64  `json:"channel_id,omitempty"`
 	Comment         string `json:"comment,omitempty"`
+	SenderUserID    int64  `json:"sender_user_id,omitempty"`
 }
 
 func (s *server) handleGrantStarsAPI(w http.ResponseWriter, r *http.Request) {
@@ -1548,6 +1568,7 @@ func (s *server) handleGrantStarsAPI(w http.ResponseWriter, r *http.Request) {
 		TransactionType: body.TransactionType,
 		ChannelID:       body.ChannelID,
 		Comment:         body.Comment,
+		SenderUserID:    body.SenderUserID,
 	}
 	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/grant-stars", req)
 	writeCommandResultAPI(w, result, err)

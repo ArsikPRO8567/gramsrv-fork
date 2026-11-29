@@ -917,6 +917,12 @@ type fakeStarsService struct {
 	lastPeer    domain.Peer
 	lastTitle   string
 	lastDesc    string
+	lastTransactionID string
+}
+
+func (f *fakeStarsService) CreditWithTransactionID(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc, transactionID string) (domain.StarsBalance, error) {
+	f.lastTransactionID = transactionID
+	return f.Credit(ctx, userID, amount, reason, peer, title, desc)
 }
 
 func (f *fakeStarsService) Credit(_ context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error) {

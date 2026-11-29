@@ -27,40 +27,43 @@ type fakeBalanceGrants struct {
 }
 
 func (f *fakeBalanceGrants) AdminCreditTon(_ context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, _ int, title, desc string) (int64, error) {
+	reason domain.StarsTransactionReason, peer domain.Peer, _ int, title, desc string) (int64, string, error) {
 	f.tonCalls++
 	f.lastUserID, f.lastAmount, f.lastReason, f.lastPeer, f.lastTitle, f.lastDescription = userID, amount, reason, peer, title, desc
 	f.tonBalance += amount
-	return f.tonBalance, nil
+	return f.tonBalance, "ton_generated_id", nil
 }
 
 func (f *fakeBalanceGrants) AdminCreditChannelStars(_ context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, _ int, title, desc string) (int64, error) {
+	reason domain.StarsTransactionReason, peer domain.Peer, _ int, title, desc string) (int64, string, error) {
 	f.channelStars++
 	f.lastChannelID, f.lastAmount, f.lastReason, f.lastPeer, f.lastTitle, f.lastDescription = channelID, amount, reason, peer, title, desc
-	return amount, nil
+	return amount, "stars_channel_id", nil
 }
 
 func (f *fakeBalanceGrants) AdminCreditChannelTon(_ context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, _ int, title, desc string) (int64, error) {
+	reason domain.StarsTransactionReason, peer domain.Peer, _ int, title, desc string) (int64, string, error) {
 	f.channelTon++
 	f.lastChannelID, f.lastAmount, f.lastReason, f.lastPeer, f.lastTitle, f.lastDescription = channelID, amount, reason, peer, title, desc
-	return amount, nil
+	return amount, "ton_channel_id", nil
 }
 
 type fakeGiftMessages struct {
 	starsMessages []domain.MessageGiftStarsAction
 	tonMessages   []domain.MessageGiftTonAction
 	lastKeys      []string
+	lastSender    int64
 }
 
-func (f *fakeGiftMessages) SendSystemGiftStarsServiceMessage(_ context.Context, _ int64, grantKey string, action domain.MessageGiftStarsAction, _ int) error {
+func (f *fakeGiftMessages) SendSystemGiftStarsServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftStarsAction, _ int) error {
+	f.lastSender = senderUserID
 	f.starsMessages = append(f.starsMessages, action)
 	f.lastKeys = append(f.lastKeys, grantKey)
 	return nil
 }
 
-func (f *fakeGiftMessages) SendSystemGiftTonServiceMessage(_ context.Context, _ int64, grantKey string, action domain.MessageGiftTonAction, _ int) error {
+func (f *fakeGiftMessages) SendSystemGiftTonServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftTonAction, _ int) error {
+	f.lastSender = senderUserID
 	f.tonMessages = append(f.tonMessages, action)
 	f.lastKeys = append(f.lastKeys, grantKey)
 	return nil
@@ -119,6 +122,10 @@ func TestGrantBalanceTonUserWithServiceMessage(t *testing.T) {
 	if msg.CryptoCurrency != "TON" || msg.CryptoAmount != 1_500_000_000 || msg.Currency != "USD" || msg.Amount <= 0 {
 		t.Fatalf("ton action = %+v, want crypto TON + usd equivalent", msg)
 	}
+	// Раунд 55: привязка к транзакции леджера (transaction_id).
+	if msg.TransactionID != "ton_generated_id" {
+		t.Fatalf("ton transaction_id = %q, want ledger row id", msg.TransactionID)
+	}
 	if len(gifts.lastKeys) != 1 || gifts.lastKeys[0] != "ton-1" {
 		t.Fatalf("grant keys = %v, want command id", gifts.lastKeys)
 	}
@@ -156,8 +163,15 @@ func TestGrantBalanceTelegramTypeUses777000Peer(t *testing.T) {
 	if stars.lastReason != domain.StarsReasonAdjust {
 		t.Fatalf("reason = %s, want adjust", stars.lastReason)
 	}
-	if len(gifts.starsMessages) != 1 || gifts.starsMessages[0].Currency != "XTR" || gifts.starsMessages[0].Stars != 500 {
-		t.Fatalf("stars action = %+v, want XTR/500", gifts.starsMessages)
+	// Раунд 55: формат продуктивного сервера — USD в центах + crypto TON
+	// (цена в заголовке), stars — количество; XTR в подарочных сообщениях
+	// не используется.
+	msg := gifts.starsMessages[0]
+	if msg.Currency != "USD" || msg.Stars != 500 || msg.CryptoCurrency != "TON" || msg.CryptoAmount != domain.GiftStarsCryptoAmount(500) {
+		t.Fatalf("stars action = %+v, want USD/TON production pricing", msg)
+	}
+	if msg.Amount != domain.GiftTonUsdCents(domain.GiftStarsCryptoAmount(500)) {
+		t.Fatalf("usd cents = %d, want derived from crypto amount", msg.Amount)
 	}
 }
 
@@ -227,5 +241,132 @@ func TestGrantBalanceLegacyRequestUnchanged(t *testing.T) {
 	}
 	if len(gifts.starsMessages) != 0 || len(gifts.tonMessages) != 0 {
 		t.Fatalf("legacy grant sent service messages: %+v/%+v", gifts.starsMessages, gifts.tonMessages)
+	}
+}
+
+// Раунд 55: ценообразование продуктивного сервера. Эталонный дамп: 125 звёзд
+// → currency USD amount=187 (центы), crypto TON 626800000, stars=125.
+func TestGrantBalanceStarsPricingMatchesProductionDump(t *testing.T) {
+	ctx := context.Background()
+	users := &fakeUsersService{users: map[int64]domain.User{
+		1001: {ID: 1001, Phone: "1001", Username: "alice", FirstName: "Alice"},
+	}}
+	gifts := &fakeGiftMessages{}
+	stars := &fakeStarsService{}
+	svc := NewService(Dependencies{
+		Commands:      newMemoryCommandRepo(),
+		Users:         users,
+		Stars:         stars,
+		BalanceGrants: &fakeBalanceGrants{},
+		GiftMessages:  gifts,
+		Now:           fixedNow,
+	})
+	if _, err := svc.GrantStars(ctx, GrantStarsRequest{
+		CommandMeta:     CommandMeta{CommandID: "dump-1", Actor: "ops", Reason: "pricing"},
+		UserID:          1001,
+		Amount:          125,
+		Currency:        "stars",
+		TransactionType: "telegram",
+	}); err != nil {
+		t.Fatalf("stars grant: %v", err)
+	}
+	if len(gifts.starsMessages) != 1 {
+		t.Fatalf("stars messages = %d, want 1", len(gifts.starsMessages))
+	}
+	msg := gifts.starsMessages[0]
+	if msg.Amount != 187 || msg.CryptoAmount != 626800000 || msg.Stars != 125 || msg.CryptoCurrency != "TON" || msg.Currency != "USD" {
+		t.Fatalf("pricing = %+v, want dump sample (USD 187 / TON 626800000 / 125 stars)", msg)
+	}
+	if msg.TransactionID == "" {
+		t.Fatalf("transaction_id empty, want ledger binding")
+	}
+	if stars.lastTransactionID != msg.TransactionID {
+		t.Fatalf("ledger tx id %q != message tx id %q", stars.lastTransactionID, msg.TransactionID)
+	}
+}
+
+// Раунд 55: тип транзакции «Бот для покупки звёзд» — reason topup_bot
+// (проекция starsTransactionPeerPremiumBot).
+func TestGrantBalanceBotTransactionType(t *testing.T) {
+	ctx := context.Background()
+	users := &fakeUsersService{users: map[int64]domain.User{
+		1001: {ID: 1001, Phone: "1001", Username: "alice", FirstName: "Alice"},
+	}}
+	stars := &fakeStarsService{}
+	svc := NewService(Dependencies{
+		Commands:      newMemoryCommandRepo(),
+		Users:         users,
+		Stars:         stars,
+		BalanceGrants: &fakeBalanceGrants{},
+		GiftMessages:  &fakeGiftMessages{},
+		Now:           fixedNow,
+	})
+	if _, err := svc.GrantStars(ctx, GrantStarsRequest{
+		CommandMeta:     CommandMeta{CommandID: "bot-1", Actor: "ops", Reason: "premium bot"},
+		UserID:          1001,
+		Amount:          100,
+		Currency:        "stars",
+		TransactionType: "bot",
+	}); err != nil {
+		t.Fatalf("stars bot grant: %v", err)
+	}
+	if stars.lastReason != domain.StarsReasonTopupBot {
+		t.Fatalf("reason = %s, want topup_bot", stars.lastReason)
+	}
+}
+
+// Раунд 55: sender «неизвестного пользователя» — только service_account.
+type fakeServiceAccounts struct {
+	flagged map[int64]bool
+}
+
+func (f *fakeServiceAccounts) ServiceAccount(_ context.Context, userID int64) (bool, error) {
+	return f.flagged[userID], nil
+}
+
+func TestGrantBalanceSenderMustBeServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	users := &fakeUsersService{users: map[int64]domain.User{
+		1001: {ID: 1001, Phone: "1001", Username: "alice", FirstName: "Alice"},
+		5555: {ID: 5555, Phone: "5555", Username: "relay", FirstName: "Relay"},
+	}}
+	gifts := &fakeGiftMessages{}
+	stars := &fakeStarsService{}
+	svc := NewService(Dependencies{
+		Commands:        newMemoryCommandRepo(),
+		Users:           users,
+		Stars:           stars,
+		BalanceGrants:   &fakeBalanceGrants{},
+		GiftMessages:    gifts,
+		ServiceAccounts: &fakeServiceAccounts{flagged: map[int64]bool{5555: true}},
+		Now:             fixedNow,
+	})
+	// Не-сервисный отправитель отклоняется.
+	if _, err := svc.GrantStars(ctx, GrantStarsRequest{
+		CommandMeta:     CommandMeta{CommandID: "sender-bad", Actor: "ops", Reason: "no flag"},
+		UserID:          1001,
+		Amount:          100,
+		Currency:        "stars",
+		TransactionType: "telegram",
+		SenderUserID:    9999,
+	}); err == nil {
+		t.Fatalf("sender without service_account flag accepted")
+	}
+	// Сервисный отправитель: сообщение и транзакция от его имени.
+	if _, err := svc.GrantStars(ctx, GrantStarsRequest{
+		CommandMeta:     CommandMeta{CommandID: "sender-ok", Actor: "ops", Reason: "flagged"},
+		UserID:          1001,
+		Amount:          100,
+		Currency:        "stars",
+		TransactionType: "telegram",
+		SenderUserID:    5555,
+	}); err != nil {
+		t.Fatalf("flagged sender grant: %v", err)
+	}
+	if len(gifts.starsMessages) != 1 || gifts.lastSender != 5555 {
+		t.Fatalf("sender = %d, messages = %d, want 5555/1", gifts.lastSender, len(gifts.starsMessages))
+	}
+	if stars.lastPeer != (domain.Peer{Type: domain.PeerTypeUser, ID: 5555}) {
+		t.Fatalf("ledger peer = %+v, want sender 5555", stars.lastPeer)
 	}
 }

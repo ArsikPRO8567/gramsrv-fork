@@ -8,6 +8,7 @@ import type {
   BotDetail,
   BotListResponse,
   BroadcastListResponse,
+  ServiceAccountRow,
         GifCatalogListResponse,
   BotVerificationCountsResponse,
   BotVerifierListResponse,
@@ -186,6 +187,7 @@ export const api = {
   bot: (id: number) => request<BotDetail>(`/api/bots/${id}`),
   broadcasts: (params: URLSearchParams) => request<BroadcastListResponse>(`/api/broadcasts?${params.toString()}`),
   premiumPlans: () => request<PremiumPlansResponse>("/api/premium/plans"),
+  serviceAccounts: () => request<{ rows: ServiceAccountRow[] }>("/api/service-accounts"),
   collectibleUsernames: (params: URLSearchParams) =>
     request<CollectibleUsernameListResponse>(`/api/collectible-usernames?${params.toString()}`),
   collectibleUsername: (id: string) =>

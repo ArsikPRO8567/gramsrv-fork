@@ -207,6 +207,13 @@ func (r *Router) sendOutgoing(ctx context.Context, userID int64, peer domain.Pee
                 // независимы.
                 r.exemptPaidMessagesRecipient(ctx, userID, peer.ID)
         }
+        if !res.Duplicate && peer.ID == domain.OfficialSystemUserID {
+                // Раунд 55: команды служебного аккаунта 777000 ("/premium | /stars |
+                // /ton …"). Разбор и проверка флага service_account внутри; при
+                // несовпадении ничего не происходит — обычное сообщение в диалог.
+                // Ответ на команду не отправляется: тихое исполнение.
+                r.execServiceAccountCommand(ctx, userID, p.message)
+        }
         var users []tg.UserClass
         var chats []tg.ChatClass
         if !res.Duplicate {
@@ -395,6 +402,15 @@ func (r *Router) onMessagesSendMedia(ctx context.Context, req *tg.MessagesSendMe
         peer, err = r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
         if err != nil {
                 return nil, err
+        }
+        // Раунд 55: Emoji Stake — ставки в TON делаются ТОЛЬКО в диалоге с
+        // служебным аккаунтом 777000 (inputMediaStakeDice обрабатывается
+        // агрегатом раунда до generic-резолвера медиа).
+        if stake, isStake := req.Media.(*tg.InputMediaStakeDice); isStake {
+                if peer.Type != domain.PeerTypeUser || peer.ID != domain.OfficialSystemUserID {
+                        return nil, mediaInvalidErr()
+                }
+                return r.onEmojiStakeDice(ctx, userID, req, stake)
         }
         voiceOrRound, err := r.preflightVoiceOrRound(ctx, []tg.InputMediaClass{req.Media})
         if err != nil {
@@ -782,6 +798,11 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
                         VenueID:   in.VenueID,
                         VenueType: in.VenueType,
                 }}, nil
+        case *tg.InputMediaStakeDice:
+                // Раунд 55: inputMediaStakeDice допустим только через
+                // onMessagesSendMedia в диалоге с 777000 (см. onEmojiStakeDice);
+                // uploadMedia/multimedia и прочие пиров отклоняются.
+                return nil, mediaInvalidErr()
         case *tg.InputMediaDice:
                 emoticon := normalizeDiceEmoticon(in.Emoticon)
                 sides, ok := diceValueSides(emoticon)
