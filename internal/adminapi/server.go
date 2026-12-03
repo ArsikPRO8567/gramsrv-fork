@@ -219,6 +219,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/refund-premium", s.authorized(PermissionPremiumManage, s.handleRefundPremium))
 	mux.HandleFunc("GET /v1/premium/plans", s.authorized(PermissionPremiumManage, s.handlePremiumPlans))
 	mux.HandleFunc("POST /v1/premium/plans/upsert", s.authorized(PermissionPremiumManage, s.handleUpsertPremiumPlan))
+	// Раунд 56: рабочие реквизиты карт и звёздные варианты покупки.
+	mux.HandleFunc("POST /v1/payments/cards/upsert", s.authorized(PermissionPremiumManage, s.handleUpsertPaymentCard))
+	mux.HandleFunc("POST /v1/payments/cards/delete", s.authorized(PermissionPremiumManage, s.handleDeletePaymentCard))
+	mux.HandleFunc("POST /v1/stars/options/upsert", s.authorized(PermissionPremiumManage, s.handleUpsertStarsOption))
+	mux.HandleFunc("POST /v1/stars/options/delete", s.authorized(PermissionPremiumManage, s.handleDeleteStarsOption))
 	mux.HandleFunc("GET /v1/premium/users/{id}/entitlements", s.authorized(PermissionPremiumManage, s.handlePremiumEntitlements))
 	mux.HandleFunc("GET /v1/premium/payments/{id}", s.authorized(PermissionPremiumManage, s.handlePremiumPayment))
 	mux.HandleFunc("POST /v1/accounts/grant-stars", s.authenticated(s.handleGrantStars))

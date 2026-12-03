@@ -109,6 +109,13 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/grant-premium", s.premiumManage(s.handleGrantPremiumAPI))
 	mux.Handle("POST /api/actions/upsert-premium-plan", s.premiumManage(s.handleUpsertPremiumPlanAPI))
 	mux.Handle("POST /api/actions/grant-stars", s.requireAuthAPI(http.HandlerFunc(s.handleGrantStarsAPI)))
+	// Раунд 56: рабочие реквизиты карт и варианты покупки звёзд.
+	mux.Handle("GET /api/payments/cards", s.premiumManage(s.handlePaymentCardsAPI))
+	mux.Handle("POST /api/actions/payment-card-upsert", s.premiumManage(s.handleUpsertPaymentCardAPI))
+	mux.Handle("POST /api/actions/payment-card-delete", s.premiumManage(s.handleDeletePaymentCardAPI))
+	mux.Handle("GET /api/stars/options", s.premiumManage(s.handleStarsOptionsAPI))
+	mux.Handle("POST /api/actions/stars-option-upsert", s.premiumManage(s.handleUpsertStarsOptionAPI))
+	mux.Handle("POST /api/actions/stars-option-delete", s.premiumManage(s.handleDeleteStarsOptionAPI))
 	mux.Handle("POST /api/actions/set-verified", s.requireAuthAPI(http.HandlerFunc(s.handleSetVerifiedAPI)))
 	mux.Handle("POST /api/actions/set-account-flags", s.requireAuthAPI(http.HandlerFunc(s.handleSetUserFlagsAPI)))
 	mux.Handle("POST /api/actions/set-channel-flags", s.requireAuthAPI(http.HandlerFunc(s.handleSetChannelFlagsAPI)))

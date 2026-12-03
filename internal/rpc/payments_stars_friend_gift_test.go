@@ -65,9 +65,13 @@ func starsFriendGiftTestRouter(t *testing.T) (*Router, *starsFriendGiftRPCStore,
 		t.Fatal(err)
 	}
 	st := &starsFriendGiftRPCStore{StarsStore: memory.NewStarsStore()}
+	// Раунд 56: рабочие реквизиты карт — оплата принимается только test-card.
+	paymentCards := memory.NewPaymentCardsStore()
+	paymentCards.SeedCard(domain.PaymentCardCredential{Label: "test", CardNumber: testCardNumber, Enabled: true})
 	r := New(Config{DC: 2, PublicBaseURL: "https://links.example.test"}, Deps{
-		Users: appusers.NewService(users),
-		Stars: appstars.NewService(st, appstars.WithStartingGrant(0), appstars.WithPurchaseStore(st)),
+		Users:        appusers.NewService(users),
+		Stars:        appstars.NewService(st, appstars.WithStartingGrant(0), appstars.WithPurchaseStore(st)),
+		PaymentCards: paymentCards,
 	}, zaptest.NewLogger(t), clock.System)
 	return r, st, buyer, recipient
 }
@@ -97,7 +101,8 @@ func TestStarsFriendGiftOptionsFormAndFiatSettlement(t *testing.T) {
 	form, ok := formClass.(*tg.PaymentsPaymentForm)
 	if !ok || form.FormID != 70001 || !form.Invoice.Test || form.Invoice.Currency != "USD" ||
 		len(form.Invoice.Prices) != 1 || form.Invoice.Prices[0].Amount != 199 ||
-		form.ProviderID != domain.OfficialSystemUserID || form.URL != "https://links.example.test/payments/dev-stars?form_id=70001" {
+		form.ProviderID != domain.PremiumBotConfiguredUserID() || form.URL != "" ||
+		!form.GetCanSaveCredentials() {
 		t.Fatalf("gift payment form = %T %+v", formClass, formClass)
 	}
 	if st.issued.Kind != domain.StarsPurchaseGift || st.issued.BuyerUserID != buyer.ID || st.issued.RecipientUserID != recipient.ID || st.issued.Stars != 2500 || st.issued.ExpiresAt != st.issued.IssuedAt+600 {

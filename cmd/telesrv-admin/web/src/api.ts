@@ -10,6 +10,8 @@ import type {
   BroadcastListResponse,
   ServiceAccountRow,
         GifCatalogListResponse,
+  PaymentCardsResponse,
+  StarsOptionsResponse,
   BotVerificationCountsResponse,
   BotVerifierListResponse,
   ChannelDetail,
@@ -188,6 +190,8 @@ export const api = {
   broadcasts: (params: URLSearchParams) => request<BroadcastListResponse>(`/api/broadcasts?${params.toString()}`),
   premiumPlans: () => request<PremiumPlansResponse>("/api/premium/plans"),
   serviceAccounts: () => request<{ rows: ServiceAccountRow[] }>("/api/service-accounts"),
+  paymentCards: () => request<PaymentCardsResponse>("/api/payments/cards"),
+  starsOptions: () => request<StarsOptionsResponse>("/api/stars/options"),
   collectibleUsernames: (params: URLSearchParams) =>
     request<CollectibleUsernameListResponse>(`/api/collectible-usernames?${params.toString()}`),
   collectibleUsername: (id: string) =>

@@ -39,6 +39,7 @@ import (
 	"telesrv/internal/app/dialogs"
 	ephemeralapp "telesrv/internal/app/ephemeral"
 	filesapp "telesrv/internal/app/files"
+	giveawaysapp "telesrv/internal/app/giveaways"
 	groupcallsapp "telesrv/internal/app/groupcalls"
 	"telesrv/internal/app/help"
 	"telesrv/internal/app/langpack"
@@ -1076,6 +1077,10 @@ func run(logger *zap.Logger) error {
 	starsService := stars.NewService(starsStore,
 		stars.WithStartingGrant(cfg.StarsStartingGrant),
 		stars.WithPurchaseStore(starsPurchaseStore))
+	// Раунд 56: рабочие реквизиты карт, сохранённые реквизиты, варианты покупки
+	// звёзд и гифткоды Premium.
+	paymentCardsStore := postgres.NewPaymentCardsStore(pool)
+	giftCodesStore := postgres.NewGiftCodesStore(pool)
 	premiumStore := postgres.NewPremiumStore(pool, messageStore, cfg.PremiumBotUserID)
 	if err := premiumStore.EnsurePremiumBotIdentity(ctx, cfg.PremiumBotUsername); err != nil {
 		return fmt.Errorf("configure Premium bot: %w", err)
@@ -1392,6 +1397,8 @@ func run(logger *zap.Logger) error {
 		SecretChats:             secretChatService,
 		Stars:                   starsService,
 		Premium:                 premiumService,
+		PaymentCards:            paymentCardsStore,
+		GiftCodes:               giftCodesStore,
 		Gifts:                   giftsService,
 		Passkey:                 passkeyService,
 		Themes:                  themeService,
@@ -1436,6 +1443,7 @@ func run(logger *zap.Logger) error {
 		Photos:                 filesService,
 		Stars:                  starsService,
 		Premium:                premiumService,
+		PaymentCards:           paymentCardsStore,
 		StarsNotifier:          router,
 		UserNotifier:           router,
 		UserModerationNotifier: router,
@@ -1519,6 +1527,9 @@ func run(logger *zap.Logger) error {
 	// a message send.
 	go verificationapp.NewNotificationWorker(verificationService, logger.Named("verification").Named("notify"),
 		cfg.VerificationNotifyInterval, cfg.VerificationNotifyBatch).Run(ctx)
+	// Раунд 56: воркер розыгрышей (звёзды + Premium) — победители, гифткоды,
+	// сервисные сообщения и итоги в канале после until_date.
+	go giveawaysapp.NewWorker(starsPurchaseStore, logger.Named("giveaways"), time.Minute, 20).Run(ctx)
 	go broadcastapp.NewWorker(broadcastService, broadcastapp.WorkerConfig{
 		Interval:         cfg.BroadcastWorkerInterval,
 		Lease:            cfg.BroadcastWorkerLease,
@@ -1634,11 +1645,9 @@ func run(logger *zap.Logger) error {
 		GiftWithdrawals:   giftsService,
 		ModerationAppeals: moderationService,
 		TelegramLogin:     telegramLoginHTTPHandler,
-		PaymentForm:       router.HandlePaymentForm,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}
-
 	srv := mtprotoedge.New(mtprotoedge.Options{
 		Logger:                        logger.Named("mtprotoedge"),
 		DC:                            cfg.DC,

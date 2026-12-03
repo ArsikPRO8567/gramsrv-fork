@@ -84,7 +84,8 @@ func (s *StarsPurchaseStore) PurchaseStars(ctx context.Context, req domain.Stars
 	// deadlines: the provider may retry a successful submission after losing the
 	// response, and a terminal campaign must not turn that exact retry into a
 	// different outcome. The deadline only gates a first settlement.
-	if req.Kind == domain.StarsPurchaseGiveaway && req.Giveaway.UntilDate <= req.Date {
+	if (req.Kind == domain.StarsPurchaseGiveaway || req.Kind == domain.StarsPurchasePremiumGiveaway) &&
+		req.Giveaway.UntilDate <= req.Date {
 		return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormExpired
 	}
 	switch req.Kind {
@@ -92,6 +93,8 @@ func (s *StarsPurchaseStore) PurchaseStars(ctx context.Context, req domain.Stars
 		return s.purchaseStarsTopup(ctx, req, fingerprint)
 	case domain.StarsPurchaseGiveaway:
 		return s.purchaseStarsGiveaway(ctx, req, fingerprint)
+	case domain.StarsPurchasePremiumGiveaway:
+		return s.purchaseStarsPremiumGiveaway(ctx, req, fingerprint)
 	}
 	if s.messages == nil {
 		return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
@@ -376,7 +379,7 @@ FROM stars_purchase_commands WHERE buyer_user_id=$1 AND form_id=$2`, req.BuyerUs
 	if req.Kind == domain.StarsPurchaseTopup {
 		return result, true, nil
 	}
-	if req.Kind == domain.StarsPurchaseGiveaway {
+	if req.Kind == domain.StarsPurchaseGiveaway || req.Kind == domain.StarsPurchasePremiumGiveaway {
 		if s.channels == nil || req.Giveaway == nil {
 			return domain.StarsPurchaseResult{}, false, domain.ErrStarsPurchaseFormInvalid
 		}
@@ -444,7 +447,7 @@ func validStarsPurchaseForm(form domain.StarsPurchaseForm) bool {
 	if !validStarsPurchaseCommand(form) || form.IssuedAt <= 0 || form.ExpiresAt != form.IssuedAt+600 {
 		return false
 	}
-	return form.Kind != domain.StarsPurchaseGiveaway ||
+	return form.Kind != domain.StarsPurchaseGiveaway && form.Kind != domain.StarsPurchasePremiumGiveaway ||
 		(form.Giveaway.UntilDate > form.IssuedAt && form.Giveaway.UntilDate <= form.IssuedAt+7*24*60*60)
 }
 
@@ -461,9 +464,38 @@ func validStarsPurchaseCommand(form domain.StarsPurchaseForm) bool {
 		return form.RecipientUserID > 0 && form.RecipientUserID != form.BuyerUserID && form.SpendPurposePeer == (domain.Peer{}) && form.Giveaway == nil
 	case domain.StarsPurchaseGiveaway:
 		return form.RecipientUserID == 0 && form.SpendPurposePeer == (domain.Peer{}) && validStarsGiveawayPurchase(form.Giveaway, form.Stars)
+	case domain.StarsPurchasePremiumGiveaway:
+		return form.RecipientUserID == 0 && form.SpendPurposePeer == (domain.Peer{}) && validPremiumGiveawayPurchase(form.Giveaway)
 	default:
 		return false
 	}
+}
+
+// validPremiumGiveawayPurchase — розыгрыш Premium: канал-буст-пир, длительность
+// из каталога Premium (месяцы), участники и корректный дедлайн.
+func validPremiumGiveawayPurchase(g *domain.StarsGiveawayPurchase) bool {
+	if g == nil || g.BoostPeer.Type != domain.PeerTypeChannel || g.BoostPeer.ID <= 0 || g.RandomID == 0 ||
+		g.UntilDate <= 0 || g.Users <= 0 || g.Users > 10000 || g.Months <= 0 || g.Months > domain.MaxPremiumPlanMonths ||
+		g.PerUserStars != 0 || len(g.AdditionalPeers) > 10 || len(g.CountriesISO2) > 10 ||
+		utf8.RuneCountInString(g.PrizeDescription) > 128 {
+		return false
+	}
+	seenPeers := map[int64]struct{}{g.BoostPeer.ID: struct{}{}}
+	for _, peer := range g.AdditionalPeers {
+		if peer.Type != domain.PeerTypeChannel || peer.ID <= 0 {
+			return false
+		}
+		if _, exists := seenPeers[peer.ID]; exists {
+			return false
+		}
+		seenPeers[peer.ID] = struct{}{}
+	}
+	for _, country := range g.CountriesISO2 {
+		if len(country) != 2 || country != strings.ToUpper(country) {
+			return false
+		}
+	}
+	return true
 }
 
 func validStarsGiveawayPurchase(g *domain.StarsGiveawayPurchase, stars int64) bool {
@@ -497,7 +529,7 @@ func validStarsGiveawayPurchase(g *domain.StarsGiveawayPurchase, stars int64) bo
 }
 
 func starsPurchasePurposeJSON(form domain.StarsPurchaseForm) ([]byte, error) {
-	if form.Kind != domain.StarsPurchaseGiveaway {
+	if form.Kind != domain.StarsPurchaseGiveaway && form.Kind != domain.StarsPurchasePremiumGiveaway {
 		// Раунд 31: канал приобретения пополнения персистится в purpose_json,
 		// чтобы settlement записал начисление с reason выбранного канала.
 		// Fragment (и пустое значение) — историческая форма `{}`.
@@ -517,7 +549,7 @@ func sameStarsPurchasePurpose(stored []byte, form domain.StarsPurchaseForm) bool
 	if err != nil {
 		return false
 	}
-	if form.Kind != domain.StarsPurchaseGiveaway {
+	if form.Kind != domain.StarsPurchaseGiveaway && form.Kind != domain.StarsPurchasePremiumGiveaway {
 		// Раунд 31: сравниваем персистированный канал приобретения с ожидаемым
 		// (jsonb нормализует порядок ключей — сравниваем семантически).
 		var storedMap map[string]any

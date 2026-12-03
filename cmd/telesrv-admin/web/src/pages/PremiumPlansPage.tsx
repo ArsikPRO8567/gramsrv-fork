@@ -17,7 +17,8 @@ import { BotPicker, ChannelPicker, UserPicker } from "../components/EntityPicker
 import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Alert, Badge, EmptyRow, PageFrame, SectionHead } from "../components/ui";
 import { useI18n } from "../i18n";
-import type { AccountRow, BotRow, ChannelRow, PremiumPlan } from "../types";
+import type { AccountRow, BotRow, ChannelRow, PremiumPlan, PaymentCard, StarsPurchaseOption } from "../types";
+import { PaymentCardsBlock, StarsOptionsBlock } from "./PaymentBlocks";
 
 function newPlan(label: string): PremiumPlan {
   return {
@@ -53,6 +54,8 @@ function validPlan(plan: PremiumPlan): boolean {
 export function PremiumPlansPage() {
   const { t } = useI18n();
   const [plans, setPlans] = useState<PremiumPlan[]>([]);
+  const [cards, setCards] = useState<PaymentCard[]>([]);
+  const [options, setOptions] = useState<StarsPurchaseOption[]>([]);
   const [draft, setDraft] = useState<PremiumPlan | null>(null);
   const [selectedUser, setSelectedUser] = useState<AccountRow | null>(null);
   // Раунд 56: устаревшая быстрая выдача звёзд удалена — звёзды и TON
@@ -75,8 +78,12 @@ export function PremiumPlansPage() {
     setLoading(true);
     setError("");
     try {
-      const catalog = await api.premiumPlans();
+      const [catalog, cardList, optionList] = await Promise.all([
+        api.premiumPlans(), api.paymentCards(), api.starsOptions()
+      ]);
       setPlans(catalog.plans ?? []);
+      setCards(cardList.cards ?? []);
+      setOptions(optionList.options ?? []);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -250,6 +257,10 @@ export function PremiumPlansPage() {
           />
         </div>
       </section>
+
+<PaymentCardsBlock cards={cards} onReload={() => void load()} />
+
+      <StarsOptionsBlock options={options} onReload={() => void load()} />
 
       <section className="surface premium-catalog-compact">
         <SectionHead title={t("premium.catalog")} text={t("premium.catalogHint")} action={

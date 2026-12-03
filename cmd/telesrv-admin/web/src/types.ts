@@ -113,6 +113,44 @@ export type PremiumPlansResponse = {
   plans: PremiumPlan[] | null;
 };
 
+// Раунд 56: рабочие реквизиты карт и варианты покупки звёзд.
+export type PaymentCard = {
+  id: number;
+  label: string;
+  card_number: string;
+  expiry_month: number;
+  expiry_year: number;
+  cvc?: string;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+};
+
+export type PaymentCardsResponse = {
+  cards: PaymentCard[] | null;
+};
+
+export type StarsGiveawayWinnerOption = {
+  users: number;
+  per_user_stars: number;
+};
+
+export type StarsPurchaseOption = {
+  kind: "topup" | "gift" | "giveaway";
+  stars: number;
+  currency: string;
+  amount: number;
+  yearly_boosts?: number;
+  winners?: StarsGiveawayWinnerOption[] | null;
+  enabled: boolean;
+  sort_order: number;
+  version: number;
+};
+
+export type StarsOptionsResponse = {
+  options: StarsPurchaseOption[] | null;
+};
+
 export type ChannelRow = {
   ID: number;
   AccessHash: number;

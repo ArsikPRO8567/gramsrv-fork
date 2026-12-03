@@ -35,7 +35,7 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
 		// Premium gift options come from the same versioned XTR catalog used by
 		// payment forms and settlement.
 		error) {
-		return devStarsTopupOptions(), nil
+		return r.devStarsTopupOptions(ctx), nil
 	})
 	registerRPC[*tg.PaymentsGetPremiumGiftCodeOptionsRequest](d, tlprofile.SemanticMethodPaymentsGetPremiumGiftCodeOptions, func(ctx context.Context, req *tg.PaymentsGetPremiumGiftCodeOptionsRequest) (any, error) {
 		return r.onPaymentsGetPremiumGiftCodeOptions(ctx, req)
@@ -172,6 +172,19 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
 	})
 	registerRPC[*tg.PaymentsGetStarsRevenueStatsRequest](d, tlprofile.SemanticMethodPaymentsGetStarsRevenueStats, func(ctx context.Context, req *tg.PaymentsGetStarsRevenueStatsRequest) (any, error) {
 		return r.onPaymentsGetStarsRevenueStats(ctx, req)
+	})
+	// Раунд 56: сохранённые реквизиты (нативный ввод карт) и гифткоды Premium.
+	registerRPC[*tg.PaymentsGetSavedInfoRequest](d, tlprofile.SemanticMethodPaymentsGetSavedInfo, func(ctx context.Context, layerRequest *tg.PaymentsGetSavedInfoRequest) (any, error) {
+		return r.onPaymentsGetSavedInfo(ctx)
+	})
+	registerRPC[*tg.PaymentsClearSavedInfoRequest](d, tlprofile.SemanticMethodPaymentsClearSavedInfo, func(ctx context.Context, req *tg.PaymentsClearSavedInfoRequest) (any, error) {
+		return r.onPaymentsClearSavedInfo(ctx, req)
+	})
+	registerRPC[*tg.PaymentsCheckGiftCodeRequest](d, tlprofile.SemanticMethodPaymentsCheckGiftCode, func(ctx context.Context, req *tg.PaymentsCheckGiftCodeRequest) (any, error) {
+		return r.onPaymentsCheckGiftCode(ctx, req)
+	})
+	registerRPC[*tg.PaymentsApplyGiftCodeRequest](d, tlprofile.SemanticMethodPaymentsApplyGiftCode, func(ctx context.Context, req *tg.PaymentsApplyGiftCodeRequest) (any, error) {
+		return r.onPaymentsApplyGiftCode(ctx, req)
 	})
 
 }
@@ -934,6 +947,20 @@ func tgStarsTransactions(in []domain.StarsTransaction, payloads starsGiftPayload
 			item.Offer = true
 			if gift := tgStarsTransactionGift(payloads, t.GiftID, t.GiftIsUnique); gift != nil {
 				item.SetStargift(gift)
+			}
+		case domain.StarsReasonGiveaway:
+			// Раунд 56: запуск розыгрыша Premium за звёзды (XTR) — исходящая
+			// транзакция с peer-каналом.
+		case domain.StarsReasonGiveawayPrize:
+			// Раунд 56: призовые звёзды победителю — giveaway_post_id связывает
+			// транзакцию с карточкой запуска розыгрыша.
+			if t.GiveawayMsgID > 0 {
+				item.SetGiveawayPostID(t.GiveawayMsgID)
+			}
+		case domain.StarsReasonGiveawayRefund:
+			// Раунд 56: возврат невостребованных звёзд организатору.
+			if t.GiveawayMsgID > 0 {
+				item.SetGiveawayPostID(t.GiveawayMsgID)
 			}
 		case domain.StarsReasonPremium:
 			if t.PremiumMonths > 0 {

@@ -512,6 +512,8 @@ type Dependencies struct {
 	Photos                 AvatarResolver
 	Stars                  StarsService
 	Premium                PremiumService
+	// Раунд 56: рабочие реквизиты карт и звёздные варианты (может быть nil).
+	PaymentCards PaymentCardsService
 	StarsNotifier          StarsNotifier
 	UserNotifier           UserNotifier
 	UserModerationNotifier UserModerationNotifier
@@ -558,6 +560,7 @@ type Service struct {
 	photos                 AvatarResolver
 	stars                  StarsService
 	premium                PremiumService
+	paymentCards           PaymentCardsService
 	starsNotifier          StarsNotifier
 	userNotifier           UserNotifier
 	userModerationNotifier UserModerationNotifier
@@ -615,6 +618,9 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	}
 	if deps.Stars != nil {
 		s.stars = deps.Stars
+	}
+	if deps.PaymentCards != nil {
+		s.paymentCards = deps.PaymentCards
 	}
 	if deps.Premium != nil {
 		s.premium = deps.Premium
@@ -1792,7 +1798,7 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
 			gerr := s.giftMessages.SendSystemGiftPremiumServiceMessage(ctx, domain.OfficialSystemUserID, req.UserID,
 				strings.TrimSpace(req.CommandID), domain.MessageGiftPremiumAction{
 					Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
-					Days:     durationDays,
+					Days:           durationDays,
 					CryptoCurrency: "TON", CryptoAmount: nanoton,
 				}, int(s.now().Unix()))
 			if gerr != nil {
@@ -2104,7 +2110,7 @@ func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (Comm
 				// открывает транзакцию). Раунд 56: messageActionGiftStars с crypto-парой
 				// вместо messageActionGiftTon — заголовок клиента
 				// «[пользователь] отправил(а) Вам подарок стоимостью n TON (~ n $)»
-			// с именем отправителя (для сервиса — «Неизвестный пользователь»).
+				// с именем отправителя (для сервиса — «Неизвестный пользователь»).
 				gerr := s.giftMessages.SendSystemGiftStarsServiceMessage(ctx, senderID, req.UserID, req.CommandID,
 					domain.MessageGiftStarsAction{
 						Currency: "USD", Amount: domain.GiftTonUsdCents(req.Amount),
@@ -2857,10 +2863,10 @@ func (s *Service) SetBotPopularity(ctx context.Context, req SetBotPopularityRequ
 	}
 	return s.runCommand(ctx, req.CommandMeta, ActionSetBotPopularity, req.BotUserID, domain.Peer{}, req, func() (CommandResult, error) {
 		details := map[string]any{
-			"bot_user_id":   req.BotUserID,
-			"monthly_users": req.MonthlyUsers,
+			"bot_user_id":    req.BotUserID,
+			"monthly_users":  req.MonthlyUsers,
 			"is_popular_bot": req.Popular,
-			"would_update":  true,
+			"would_update":   true,
 		}
 		if req.DryRun {
 			return CommandResult{Message: "dry-run completed", Details: details}, nil

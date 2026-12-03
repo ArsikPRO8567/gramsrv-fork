@@ -163,6 +163,10 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 		if m.Giveaway.PrizeDescription != "" {
 			out.SetPrizeDescription(m.Giveaway.PrizeDescription)
 		}
+		// Раунд 56: months — розыгрыш Premium (звёздный розыгрыш оставляет 0).
+		if m.Giveaway.Months > 0 {
+			out.SetMonths(m.Giveaway.Months)
+		}
 		out.SetStars(m.Giveaway.Stars)
 		return out
 	case domain.MessageMediaKindInvoice:
