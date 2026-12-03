@@ -731,7 +731,12 @@ type MessageGiftPremiumAction struct {
         Currency string             `json:"currency"`
         Amount   int64              `json:"amount"`
         Days     int                `json:"days"`
-        Message  PremiumGiftMessage `json:"message,omitempty"`
+        // Раунд 56: crypto-пара (flags.0 messageActionGiftPremium) — цена
+        // подписки «n TON (~ n $)» в заголовке клиента; без неё клиент рисует
+        // только фиат formatCurrency(amount, currency).
+        CryptoCurrency string             `json:"crypto_currency,omitempty"`
+        CryptoAmount   int64              `json:"crypto_amount,omitempty"`
+        Message        PremiumGiftMessage `json:"message,omitempty"`
 }
 
 // MessageGiftStarsAction is the immutable service-message projection. The

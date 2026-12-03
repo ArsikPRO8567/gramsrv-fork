@@ -49,6 +49,7 @@ type Service interface {
 	SetChannelFlags(ctx context.Context, req admin.SetChannelFlagsRequest) (admin.CommandResult, error)
 	CreateBot(ctx context.Context, req admin.CreateBotRequest) (admin.CommandResult, error)
 	DeleteBot(ctx context.Context, req admin.DeleteBotRequest) (admin.CommandResult, error)
+	SetBotPopularity(ctx context.Context, req admin.SetBotPopularityRequest) (admin.CommandResult, error)
 	ExportBotToken(ctx context.Context, req admin.ExportBotTokenRequest) (admin.CommandResult, error)
 	SetSupport(ctx context.Context, req admin.SetSupportRequest) (admin.CommandResult, error)
 	SetServiceAccount(ctx context.Context, req admin.SetServiceAccountRequest) (admin.CommandResult, error)
@@ -245,6 +246,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/bots/create", s.authenticated(s.handleCreateBot))
 	mux.HandleFunc("POST /v1/broadcasts/create", s.authenticated(s.handleCreateBroadcast))
 	mux.HandleFunc("POST /v1/bots/delete", s.authenticated(s.handleDeleteBot))
+	mux.HandleFunc("POST /v1/bots/set-popularity", s.authenticated(s.handleSetBotPopularity))
 	mux.HandleFunc("POST /v1/bots/export-token", s.authorized(PermissionBotTokenRead, s.handleExportBotToken))
 	mux.HandleFunc("POST /v1/messages/delete", s.authenticated(s.handleDeleteMessages))
 	mux.HandleFunc("POST /v1/messages/delete-history", s.authenticated(s.handleDeleteHistory))
@@ -756,6 +758,15 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.svc.DeleteBot(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+func (s *Server) handleSetBotPopularity(w http.ResponseWriter, r *http.Request) {
+	var req admin.SetBotPopularityRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := s.svc.SetBotPopularity(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 

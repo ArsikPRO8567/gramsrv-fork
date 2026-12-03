@@ -390,6 +390,78 @@ func (s *BotStore) SetBotInlinePlaceholder(ctx context.Context, botUserID int64,
 	})
 }
 
+// PopularBots (раунд 56) — страница списка популярных ботов
+// (bots.getPopularAppBots): строки таблицы bots с активным флагом
+// is_popular_bot, сортировка по месячной аудитории (по убыванию), затем по id
+// (стабильный порядок). offset — смещение страницы (строка «offset» запроса),
+// limit — размер страницы.
+func (s *BotStore) PopularBots(ctx context.Context, offset, limit int) ([]domain.PopularBot, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT bot_user_id, monthly_users
+FROM bots
+WHERE is_popular_bot
+ORDER BY monthly_users DESC, bot_user_id ASC
+LIMIT $1 OFFSET $2`, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("popular bots: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.PopularBot, 0, limit)
+	for rows.Next() {
+		var p domain.PopularBot
+		if err := rows.Scan(&p.BotUserID, &p.MonthlyUsers); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// BotPopularity (раунд 56) — месячная аудитория и флаг популярности бота;
+// false — строки bots нет.
+func (s *BotStore) BotPopularity(ctx context.Context, botUserID int64) (domain.BotPopularity, bool, error) {
+	var out domain.BotPopularity
+	err := s.db.QueryRow(ctx, `
+SELECT monthly_users, is_popular_bot
+FROM bots
+WHERE bot_user_id = $1`, botUserID).Scan(&out.MonthlyUsers, &out.Popular)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.BotPopularity{}, false, nil
+		}
+		return domain.BotPopularity{}, false, fmt.Errorf("bot popularity: %w", err)
+	}
+	return out, true, nil
+}
+
+// SetBotPopularity (раунд 56) — обновляет месячную аудиторию и флаг
+// популярности бота (админ-действие set-bot-popularity). Возвращает версию
+// строки bots для аудита; строка отсутствует — ErrBotNotFound.
+func (s *BotStore) SetBotPopularity(ctx context.Context, botUserID int64, monthlyUsers int64, popular bool) (int, error) {
+	if monthlyUsers < 0 {
+		monthlyUsers = 0
+	}
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+		tag, err := s.db.Exec(ctx, `
+UPDATE bots
+SET monthly_users = $1, is_popular_bot = $2, updated_at = now()
+WHERE bot_user_id = $3`, monthlyUsers, popular, botUserID)
+		if err != nil {
+			return fmt.Errorf("set bot popularity: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.ErrBotNotFound
+		}
+		return nil
+	})
+}
+
 func (s *BotStore) SetBotInlineGeo(ctx context.Context, botUserID int64, inlineGeo bool) (int, error) {
 	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
 		if _, err := q.SetBotInlineGeoRow(ctx, sqlcgen.SetBotInlineGeoRowParams{

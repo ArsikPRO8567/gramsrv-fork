@@ -40,6 +40,10 @@ import (
 const (
         // serviceCmdMaxPremiumMonths — потолок месяцев подписки командой.
         serviceCmdMaxPremiumMonths = 120
+        // premiumCmdFallbackStarsPerMonth (раунд 56) — звёздная цена месяца
+        // подписки для заголовка сервисного сообщения, когда план Premium
+        // недоступен (минимальный дефолтный план: 3 месяца = 750 звёзд).
+        premiumCmdFallbackStarsPerMonth = 250
         // serviceCmdMaxStars — потолок звёзд одной команды (совпадает с админ-выдачей).
         serviceCmdMaxStars = 1_000_000_000
         // serviceCmdMaxTonNanoton — потолок TON одной команды (100 000 TON).
@@ -222,7 +226,9 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
         now := int(r.clock.Now().Unix())
         plan, planErr := r.deps.Premium.Plan(ctx, months)
         durationDays := months * 30
-        priceStars := int64(1)
+        // Раунд 56: цена месяца подписки для заголовка сообщения — план
+        // каталога, fallback 250 звёзд/месяц (минимальный дефолтный план).
+        priceStars := int64(premiumCmdFallbackStarsPerMonth) * int64(months)
         if planErr == nil {
                 if plan.DurationDays > 0 {
                         durationDays = plan.DurationDays
@@ -247,6 +253,11 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
         if r.deps.Messages == nil {
                 return nil
         }
+        // Раунд 56: цена подписки — crypto-пара TON «n TON (~ n $)»
+        // (звёздная цена плана × GiftStarsNanotonPerStar); клиент собирает
+        // заголовок из ActionGiftInbound с un1 = отправитель и рисует блок
+        // премиум-подарка по числу месяцев.
+        nanoton := domain.PremiumGiftTonNanoton(priceStars)
         _, err := r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                 SenderUserID:    senderID,
                 RecipientUserID: recipient.ID,
@@ -254,18 +265,23 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
                 Date:            now,
                 Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
                         ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftPremium,
-                                GiftPremium: &domain.MessageGiftPremiumAction{Currency: domain.PremiumCurrencyStars, Amount: priceStars, Days: durationDays}}},
+                                GiftPremium: &domain.MessageGiftPremiumAction{
+                                        Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
+                                        Days:     durationDays,
+                                        CryptoCurrency: "TON", CryptoAmount: nanoton,
+                                }}},
         })
         return err
 }
 
 // execServiceAccountBalance — выдача звёзд (stars>0) или TON (nanoton>0).
 // Пользователь-получатель получает ещё и сервисное сообщение
-// messageActionGiftStars/GiftTon от имени отправителя с ценами продуктивного
-// сервера и transaction_id кредитной строки; получателю-каналу сообщение не
-// отправляется, но транзакция канального леджера создаётся. При
-// отправителе-777000 средства выпускаются (mint); при ином отправителе они
-// списываются с его леджера (недостаток — тихий отказ раунда).
+// messageActionGiftStars от имени отправителя с ценами продуктивного сервера
+// и transaction_id кредитной строки; получателю-каналу сообщение не
+// отправляется, но транзакция канального леджера создаётся. Раунд 56:
+// средства отправителя не списываются НИКОГДА — балансы команды выпускаются
+// сервером (mint), отправитель лишь задаёт отправителя транзакции и
+// сервисного сообщения.
 
 func (r *Router) execServiceAccountTon(ctx context.Context, senderID int64, recipient domain.Peer, nanoton int64) error {
         if r.deps.Gifts == nil {
@@ -273,12 +289,8 @@ func (r *Router) execServiceAccountTon(ctx context.Context, senderID int64, reci
         }
         now := int(r.clock.Now().Unix())
         peer := domain.Peer{Type: domain.PeerTypeUser, ID: senderID}
-        if senderID != domain.OfficialSystemUserID {
-                // Средства со счёта отправителя: списание от имени получателя.
-                if _, _, err := r.deps.Gifts.AdminDebitTon(ctx, senderID, nanoton, domain.StarsReasonAdjust, peer, now, "", ""); err != nil {
-                        return err
-                }
-        }
+        // Раунд 56: баланс отправителя не затрагивается — средства выпускаются
+        // сервером (mint), отправитель задаёт только отправителя проводки.
         if recipient.Type == domain.PeerTypeChannel {
                 // Каналу сервисное сообщение не отправляется — только транзакция.
                 _, _, err := r.deps.Gifts.AdminCreditChannelTon(ctx, recipient.ID, nanoton, domain.StarsReasonAdjust, peer, now, "", "")
@@ -292,16 +304,20 @@ func (r *Router) execServiceAccountTon(ctx context.Context, senderID int64, reci
                 return err
         }
         if r.deps.Messages != nil {
+                // Раунд 56: messageActionGiftStars с crypto-парой (stars=0) вместо
+                // messageActionGiftTon — заголовок клиента
+                // «[пользователь] отправил(а) Вам подарок стоимостью n TON (~ n $)»
+                // с именем отправителя (для сервиса — «Неизвестный пользователь»).
                 if _, serr := r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                         SenderUserID:    senderID,
                         RecipientUserID: recipient.ID,
                         RandomID:        serviceCommandRandomID(),
                         Date:            now,
                         Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
-                                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftTon,
-                                        GiftTon: &domain.MessageGiftTonAction{
+                                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftStars,
+                                        GiftStars: &domain.MessageGiftStarsAction{
                                                 Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
-                                                CryptoCurrency: "TON", CryptoAmount: nanoton,
+                                                Stars: 0, CryptoCurrency: "TON", CryptoAmount: nanoton,
                                                 TransactionID: transactionID, BalanceAfter: balanceAfter,
                                         }}},
                 }); serr != nil {
@@ -326,14 +342,9 @@ func (r *Router) execServiceAccountStars(ctx context.Context, senderID int64, re
         now := int(r.clock.Now().Unix())
         peer := domain.Peer{Type: domain.PeerTypeUser, ID: senderID}
         transactionID := domain.NewStarsTransactionID(false)
-        if senderID != domain.OfficialSystemUserID {
-                // Средства со счёта отправителя: парная проводка с одним публичным id
-                // (дебет отправителя + кредит получателя), как у подарков звёзд.
-                if _, err := r.deps.Stars.DebitFlags(ctx, senderID, stars, domain.StarsReasonAdjust, recipient,
-                        domain.StarsLedgerFlags{TransactionID: transactionID}, "", ""); err != nil {
-                        return err
-                }
-        }
+        // Раунд 56: баланс отправителя не затрагивается — средства выпускаются
+        // сервером (mint), публичный id транзакции идёт в кредитную строку
+        // получателя; отправитель задаёт только отправителя проводки.
         if recipient.Type == domain.PeerTypeChannel {
                 _, _, err := r.deps.Gifts.AdminCreditChannelStars(ctx, recipient.ID, stars, domain.StarsReasonAdjust, peer, now, "", "")
                 return err

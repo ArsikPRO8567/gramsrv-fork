@@ -77,6 +77,7 @@ const (
 	ActionDeleteGifCatalogEntry        = "gif_catalog.delete"
 	ActionDeleteBot                    = "bot.delete"
 	ActionExportBotToken               = "bot.export_token"
+	ActionSetBotPopularity             = "bot.set_popularity"
 	// Collectible (Fragment-style) username lifecycle.
 	ActionMintCollectibleUsername     = "usernames.collectible.mint"
 	ActionTransferCollectibleUsername = "usernames.collectible.transfer"
@@ -117,6 +118,10 @@ const (
 	maxHistoryBatches  = 100
 	maxPremiumMonths   = 120
 	maxStarsGrant      = 1_000_000_000
+	// premiumPlanFallbackStarsPerMonth (раунд 56) — звёздная цена месяца подписки
+	// для заголовка сервисного сообщения, когда план Premium недоступен
+	// (минимальный дефолтный план каталога: 3 месяца = 750 звёзд).
+	premiumPlanFallbackStarsPerMonth = 250
 	// maxTonGrant (раунд 54) — потолок TON-выдачи в нанотонах (1e6 TON).
 	maxTonGrant = 1_000_000_000_000_000
 	// maxGrantCommentLength — потолок опционального комментария транзакции.
@@ -278,8 +283,11 @@ type ServiceAccountReader interface {
 type GiftMessageSender interface {
 	// Раунд 55: senderUserID — выбранный служебный аккаунт (777000 по умолчанию):
 	// сообщение приходит в диалоге получателя с этим отправителем.
+	// Раунд 56: выдача TON использует тот же messageActionGiftStars (crypto-пара
+	// как цена «n TON (~ n $)», stars=0) — заголовок клиента с именем отправителя;
+	// messageActionGiftTon больше не отправляется.
 	SendSystemGiftStarsServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftStarsAction, date int) error
-	SendSystemGiftTonServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftTonAction, date int) error
+	SendSystemGiftPremiumServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftPremiumAction, date int) error
 }
 
 // ChannelGiftNotifier (раунд 54) — сервисное сообщение в чат канала/мегагруппы
@@ -394,6 +402,9 @@ type BotService interface {
 	CreateBot(ctx context.Context, ownerUserID int64, name, username string) (domain.User, string, error)
 	DeleteBot(ctx context.Context, botUserID int64) (domain.User, error)
 	AdminExportBotToken(ctx context.Context, botUserID int64) (string, error)
+	// SetBotPopularity (раунд 56) — месячная аудитория и флаг популярности
+	// бота (bots.getPopularAppBots). Возвращает версию строки для аудита.
+	SetBotPopularity(ctx context.Context, botUserID int64, monthlyUsers int64, popular bool) (int, error)
 }
 
 // EmojiService renders custom-emoji document animations for the admin emoji
@@ -1362,6 +1373,17 @@ type DeleteGifCatalogEntryRequest struct {
 	ID int64 `json:"id,string"`
 }
 
+// SetBotPopularityRequest (раунд 56) — настройка популярности бота:
+// месячная аудитория (число пользователей бота в месяц) и флаг is_popular_bot,
+// при активации которого бот отображается клиенту в списке популярных ботов
+// (bots.getPopularAppBots).
+type SetBotPopularityRequest struct {
+	CommandMeta
+	BotUserID    int64 `json:"bot_user_id"`
+	MonthlyUsers int64 `json:"monthly_users"`
+	Popular      bool  `json:"popular"`
+}
+
 type DeleteBotRequest struct {
 	CommandMeta
 	BotUserID int64 `json:"bot_user_id"`
@@ -1724,6 +1746,8 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
 			return CommandResult{Message: "dry-run completed", Details: details}, nil
 		}
 		var updated domain.User
+		durationDays := req.Months * 30
+		priceStars := int64(premiumPlanFallbackStarsPerMonth) * int64(req.Months)
 		if s.premium != nil {
 			actorID := premiumAdminActorID(req.Actor)
 			if req.Months == 0 {
@@ -1732,9 +1756,13 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
 					Reason: req.Reason, CommandKey: strings.TrimSpace(req.CommandID),
 				})
 			} else {
-				durationDays := req.Months * 30
 				if plan, planErr := s.premium.Plan(ctx, req.Months); planErr == nil {
-					durationDays = plan.DurationDays
+					if plan.DurationDays > 0 {
+						durationDays = plan.DurationDays
+					}
+					if plan.AmountStars > 0 {
+						priceStars = plan.AmountStars
+					}
 				} else if !errors.Is(planErr, domain.ErrPremiumPlanUnavailable) {
 					return CommandResult{}, planErr
 				}
@@ -1754,6 +1782,22 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
 		details["updated_premium_active"] = updated.PremiumActiveAt(s.now().Unix())
 		if err := s.notifyUserChanged(ctx, updated); err != nil {
 			details["notify_error"] = err.Error()
+		}
+		// Раунд 56: сервисное сообщение «[пользователь] отправил подарок
+		// стоимостью n TON (~ n $)» с блоком премиум-подарка
+		// (messageActionGiftPremium с crypto-парой) от имени сервисного
+		// аккаунта 777000. Только при выдаче (months>0), не при отзыве.
+		if req.Months > 0 && s.giftMessages != nil {
+			nanoton := domain.PremiumGiftTonNanoton(priceStars)
+			gerr := s.giftMessages.SendSystemGiftPremiumServiceMessage(ctx, domain.OfficialSystemUserID, req.UserID,
+				strings.TrimSpace(req.CommandID), domain.MessageGiftPremiumAction{
+					Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
+					Days:     durationDays,
+					CryptoCurrency: "TON", CryptoAmount: nanoton,
+				}, int(s.now().Unix()))
+			if gerr != nil {
+				details["gift_message_error"] = gerr.Error()
+			}
 		}
 		msg := "premium updated"
 		if req.Months == 0 {
@@ -2054,14 +2098,17 @@ func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (Comm
 			details["updated_balance"] = balance
 			details["transaction_id"] = transactionID
 			if s.giftMessages != nil {
-				// Раунд 55: цены продуктивного сервера — USD-эквивалент в центах
-				// вычисляется из нанотонов (dump: 0.6268 TON → 187), TON-цена —
-				// заголовок уведомления; transaction_id привязывает сообщение к
-				// истории транзакций (кнопка «Просмотр» открывает транзакцию).
-				gerr := s.giftMessages.SendSystemGiftTonServiceMessage(ctx, senderID, req.UserID, req.CommandID,
-					domain.MessageGiftTonAction{
+				// Раунды 55–56: цены продуктивного сервера — USD-эквивалент в центах
+				// вычисляется из нанотонов (dump: 0.6268 TON → 187); transaction_id
+				// привязывает сообщение к истории транзакций (кнопка «Просмотр»
+				// открывает транзакцию). Раунд 56: messageActionGiftStars с crypto-парой
+				// вместо messageActionGiftTon — заголовок клиента
+				// «[пользователь] отправил(а) Вам подарок стоимостью n TON (~ n $)»
+			// с именем отправителя (для сервиса — «Неизвестный пользователь»).
+				gerr := s.giftMessages.SendSystemGiftStarsServiceMessage(ctx, senderID, req.UserID, req.CommandID,
+					domain.MessageGiftStarsAction{
 						Currency: "USD", Amount: domain.GiftTonUsdCents(req.Amount),
-						CryptoCurrency: "TON", CryptoAmount: req.Amount,
+						Stars: 0, CryptoCurrency: "TON", CryptoAmount: req.Amount,
 						TransactionID: transactionID, BalanceAfter: balance,
 					}, now)
 				if gerr != nil {
@@ -2104,14 +2151,18 @@ func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (Comm
 }
 
 // channelGrantAction — payload сервисного сообщения канала о зачислении
-// (раунды 54–55). Цены продуктивного сервера: USD в центах + TON в нанотонах,
+// (раунды 54–56). Цены продуктивного сервера: USD в центах + TON в нанотонах,
 // звёзды — в поле stars; transaction_id связывает сообщение с транзакцией
 // канального леджера (в in-chat сообщении он не кодируется — у канала нет
 // кнопки «Просмотр», но поле заполняется для единообразия проекции).
+// Раунд 56: TON-зачисление тоже проецируется в messageActionGiftStars
+// с crypto-парой (stars=0) — единый формат продуктивного сервера для обеих
+// валют; messageActionGiftTon больше не используется.
 func channelGrantAction(currency domain.AdminGrantCurrency, amount int64, transactionID string) domain.ChannelMessageAction {
 	if currency == domain.AdminGrantCurrencyTon {
-		return domain.ChannelMessageAction{Type: domain.ChannelActionGiftTon, GiftTon: &domain.MessageGiftTonAction{
-			Currency: "USD", Amount: domain.GiftTonUsdCents(amount), CryptoCurrency: "TON", CryptoAmount: amount,
+		return domain.ChannelMessageAction{Type: domain.ChannelActionGiftStars, GiftStars: &domain.MessageGiftStarsAction{
+			Currency: "USD", Amount: domain.GiftTonUsdCents(amount),
+			Stars: 0, CryptoCurrency: "TON", CryptoAmount: amount,
 			TransactionID: transactionID}}
 	}
 	crypto := domain.GiftStarsCryptoAmount(amount)
@@ -2785,6 +2836,42 @@ func truncateBroadcastPreview(message string) string {
 		return string(runes)
 	}
 	return string(runes[:120]) + "…"
+}
+
+// SetBotPopularity (раунд 56) — настройка популярности бота: месячная
+// аудитория (число пользователей бота в месяц) и флаг is_popular_bot, при
+// активации которого бот отображается клиенту в списке популярных ботов
+// (bots.getPopularAppBots). Системные боты отклоняются.
+func (s *Service) SetBotPopularity(ctx context.Context, req SetBotPopularityRequest) (CommandResult, error) {
+	if s == nil || s.bots == nil {
+		return CommandResult{}, fmt.Errorf("admin bot dependency is not configured")
+	}
+	if req.BotUserID <= 0 {
+		return CommandResult{}, fmt.Errorf("bot_user_id is required")
+	}
+	if req.MonthlyUsers < 0 {
+		return CommandResult{}, fmt.Errorf("monthly_users must be >= 0")
+	}
+	if domain.IsSystemUserID(req.BotUserID) {
+		return CommandResult{}, fmt.Errorf("system bots cannot be marked popular")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionSetBotPopularity, req.BotUserID, domain.Peer{}, req, func() (CommandResult, error) {
+		details := map[string]any{
+			"bot_user_id":   req.BotUserID,
+			"monthly_users": req.MonthlyUsers,
+			"is_popular_bot": req.Popular,
+			"would_update":  true,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		version, err := s.bots.SetBotPopularity(ctx, req.BotUserID, req.MonthlyUsers, req.Popular)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["version"] = version
+		return CommandResult{Message: "bot popularity updated", Details: details}, nil
+	})
 }
 
 // DeleteBot permanently removes a user-created bot. The dry-run stage verifies

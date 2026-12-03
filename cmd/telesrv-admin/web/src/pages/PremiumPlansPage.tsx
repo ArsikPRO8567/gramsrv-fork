@@ -55,7 +55,8 @@ export function PremiumPlansPage() {
   const [plans, setPlans] = useState<PremiumPlan[]>([]);
   const [draft, setDraft] = useState<PremiumPlan | null>(null);
   const [selectedUser, setSelectedUser] = useState<AccountRow | null>(null);
-  const [starsAmount, setStarsAmount] = useState("1000");
+  // Раунд 56: устаревшая быстрая выдача звёзд удалена — звёзды и TON
+  // выдаются блоком «Выдача звёзд и TON» ниже (GrantBalanceButton).
   const [premiumMonths, setPremiumMonths] = useState("1");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -66,7 +67,6 @@ export function PremiumPlansPage() {
   const [grantBot, setGrantBot] = useState<BotRow | null>(null);
   const [grantChannel, setGrantChannel] = useState<ChannelRow | null>(null);
 
-  const parsedStars = Number(starsAmount);
   const parsedMonths = Number(premiumMonths);
   const selectedUserID = selectedUser?.ID ?? 0;
   const enabledPlans = plans.filter((plan) => plan.Enabled).length;
@@ -192,22 +192,6 @@ export function PremiumPlansPage() {
         <div className="premium-operation-bar">
           <div className="premium-account-picker">
             <UserPicker variant="dropdown" label={t("premium.userID")} value={selectedUser} onChange={setSelectedUser} />
-          </div>
-
-          <div className="premium-quick-action stars">
-            <div className="premium-quick-action-head">
-              <span><Coins size={14} /></span><strong>{t("premium.starsAmount")}</strong>
-            </div>
-            <div className="premium-quick-action-control">
-              <input aria-label={t("premium.starsAmount")} type="number" min={1} value={starsAmount}
-                onChange={(event) => setStarsAmount(event.target.value)} />
-              <div className="premium-action-submit">
-                <ActionButton compact tone="neutral" icon={<Coins size={14} />} label={t("premium.grantStars")}
-                  path="/api/actions/grant-stars"
-                  disabled={!selectedUserID || !Number.isSafeInteger(parsedStars) || parsedStars <= 0}
-                  payload={() => ({ user_id: selectedUserID, amount: parsedStars })} />
-              </div>
-            </div>
           </div>
 
           <div className="premium-quick-action premium">

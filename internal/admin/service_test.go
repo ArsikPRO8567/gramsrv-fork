@@ -614,9 +614,13 @@ func (m *memoryCommandRepo) FinishCommand(_ context.Context, commandID string, s
 }
 
 type fakeBotService struct {
-	token       string
-	createCalls int
-	deleteCalls int
+	token            string
+	createCalls      int
+	deleteCalls      int
+	popularityCalls  int
+	lastBotUserID    int64
+	lastMonthlyUsers int64
+	lastPopular      bool
 }
 
 func (f *fakeBotService) CreateBot(_ context.Context, _ int64, name, username string) (domain.User, string, error) {
@@ -631,6 +635,14 @@ func (f *fakeBotService) DeleteBot(_ context.Context, botUserID int64) (domain.U
 
 func (f *fakeBotService) AdminExportBotToken(_ context.Context, _ int64) (string, error) {
 	return f.token, nil
+}
+
+func (f *fakeBotService) SetBotPopularity(_ context.Context, botUserID int64, monthlyUsers int64, popular bool) (int, error) {
+	f.popularityCalls++
+	f.lastBotUserID = botUserID
+	f.lastMonthlyUsers = monthlyUsers
+	f.lastPopular = popular
+	return 1, nil
 }
 
 type fakeRestrictionStore struct {

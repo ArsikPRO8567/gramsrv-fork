@@ -139,6 +139,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/set-gif-catalog-sort-order", s.requireAuthAPI(http.HandlerFunc(s.handleSetGifCatalogSortOrderAPI)))
 	mux.Handle("POST /api/actions/delete-gif-catalog-entry", s.requireAuthAPI(http.HandlerFunc(s.handleDeleteGifCatalogEntryAPI)))
 	mux.Handle("POST /api/actions/delete-bot", s.requireAuthAPI(http.HandlerFunc(s.handleDeleteBotAPI)))
+	mux.Handle("POST /api/actions/set-bot-popularity", s.requireAuthAPI(http.HandlerFunc(s.handleSetBotPopularityAPI)))
 	mux.Handle("POST /api/actions/export-bot-token", s.requireAuthAPI(s.requirePermission(permissionBotTokenRead, http.HandlerFunc(s.handleExportBotTokenAPI))))
 	mux.Handle("POST /api/actions/set-channel-verified", s.requireAuthAPI(http.HandlerFunc(s.handleSetChannelVerifiedAPI)))
 	mux.Handle("POST /api/actions/revoke-sessions", s.requireAuthAPI(http.HandlerFunc(s.handleRevokeSessionsAPI)))
@@ -1580,6 +1581,32 @@ type setVerifiedAPIRequest struct {
 	Confirm   bool   `json:"confirm"`
 	UserID    int64  `json:"user_id"`
 	Verified  bool   `json:"verified"`
+}
+
+// setBotPopularityAPIRequest (раунд 56) — месячная аудитория бота и флаг
+// is_popular_bot для списка популярных ботов (bots.getPopularAppBots).
+type setBotPopularityAPIRequest struct {
+	CommandID    string `json:"command_id"`
+	Reason       string `json:"reason"`
+	Confirm      bool   `json:"confirm"`
+	BotUserID    int64  `json:"bot_user_id"`
+	MonthlyUsers int64  `json:"monthly_users"`
+	Popular      bool   `json:"popular"`
+}
+
+func (s *server) handleSetBotPopularityAPI(w http.ResponseWriter, r *http.Request) {
+	var body setBotPopularityAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.SetBotPopularityRequest{
+		CommandMeta:  s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-bot-popularity"),
+		BotUserID:    body.BotUserID,
+		MonthlyUsers: body.MonthlyUsers,
+		Popular:      body.Popular,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/bots/set-popularity", req)
+	writeCommandResultAPI(w, result, err)
 }
 
 func (s *server) handleSetVerifiedAPI(w http.ResponseWriter, r *http.Request) {

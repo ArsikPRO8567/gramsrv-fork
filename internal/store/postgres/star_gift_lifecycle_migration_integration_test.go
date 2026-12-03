@@ -16,7 +16,8 @@ func TestStarGiftLifecycleMigrationsApply(t *testing.T) {
         }
         // Раунд 47: головная версия цепочки — 0202 (нормализация saved флага
         // messageActionStarGift). Обновляется вместе с каждой новой миграцией.
-        if status.Dirty || status.Empty || status.Version != 202 {
-                t.Fatalf("migration status = %+v, want clean version 202", status)
+        // Раунд 56: 0205 — популярные боты (bots.getPopularAppBots).
+        if status.Dirty || status.Empty || status.Version != 205 {
+                t.Fatalf("migration status = %+v, want clean version 205", status)
         }
 }

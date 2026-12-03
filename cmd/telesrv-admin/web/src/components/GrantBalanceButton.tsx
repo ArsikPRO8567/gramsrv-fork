@@ -60,10 +60,19 @@ export function GrantBalanceButton({
   const [senderID, setSenderID] = useState(0);
   const [serviceAccounts, setServiceAccounts] = useState<ServiceAccountRow[]>([]);
 
+  // Раунд 55: отправитель «неизвестного пользователя» — ВСЕ аккаунты и боты из
+  // таблицы users с флагом service_account (GET /api/service-accounts);
+  // 0 = 777000. Раунд 56: список загружается при открытии модалки независимо
+  // от типа транзакции (мгновенный выбор после переключения на «Unknown
+  // user»), повторная попытка при повторном открытии после сбоя.
   useEffect(() => {
-    if (txType !== "telegram" || !open || serviceAccounts.length > 0) return;
+    if (!open || serviceAccounts.length > 0) return;
     api.serviceAccounts().then((res) => setServiceAccounts(res.rows ?? [])).catch(() => setServiceAccounts([]));
-  }, [txType, open, serviceAccounts.length]);
+  }, [open, serviceAccounts.length]);
+
+  // 777000 присутствует в списке по флагу service_account — дубль опции
+  // «по умолчанию» не нужен.
+  const hasDefault777000 = serviceAccounts.some((row) => row.ID === 777000);
 
   function reset() {
     setReason("");
@@ -179,12 +188,14 @@ export function GrantBalanceButton({
                 <label className="form-field">
                   <span>{t("grant.sender")}</span>
                   <select value={String(senderID)} onChange={(event) => { setSenderID(Number(event.target.value)); setResult(null); }}>
-                    <option value="0">{t("grant.senderDefault")}</option>
-                    {serviceAccounts.map((row) => (
-                      <option key={row.ID} value={row.ID}>
-                        {row.ID}{row.Bot ? " · bot" : ""}{row.Username ? ` · @${row.Username}` : ""}
-                      </option>
-                    ))}
+                    {!hasDefault777000 && <option value="0">{t("grant.senderDefault")}</option>}
+                    {serviceAccounts.map((row) => {
+                      const name = `${row.FirstName ?? ""} ${row.LastName ?? ""}`.trim();
+                      const label = row.ID === 777000
+                        ? `777000${row.Username ? ` · @${row.Username}` : ""} · ${t("grant.senderDefault")}`
+                        : `${row.ID}${row.Bot ? " · bot" : ""}${name ? ` · ${name}` : ""}${row.Username ? ` · @${row.Username}` : ""}`;
+                      return <option key={row.ID} value={row.ID}>{label}</option>;
+                    })}
                   </select>
                   <small className="bot-create-note">{t("grant.senderHint")}</small>
                 </label>

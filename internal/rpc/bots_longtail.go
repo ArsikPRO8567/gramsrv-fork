@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -240,11 +241,56 @@ func (r *Router) onBotsInvokeWebViewCustomMethod(ctx context.Context, req *tg.Bo
 	return nil, methodInvalidErr()
 }
 
+// onBotsGetPopularAppBots (раунд 56) — список популярных ботов: строки
+// таблицы bots с активным флагом is_popular_bot, сортировка по месячной
+// аудитории (monthly_users, по убыванию). Пагинация по строковому offset
+// (номер строки); боты проецируются в tg.User с access hash текущего
+// зрителя.
 func (r *Router) onBotsGetPopularAppBots(ctx context.Context, req *tg.BotsGetPopularAppBotsRequest) (*tg.BotsPopularAppBots, error) {
-	if _, _, err := r.currentUserID(ctx); err != nil {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
 		return nil, internalErr()
 	}
-	return &tg.BotsPopularAppBots{Users: []tg.UserClass{}}, nil
+	store, ok := any(r.deps.Bots).(popularBotsStore)
+	if !ok || req == nil {
+		return &tg.BotsPopularAppBots{Users: []tg.UserClass{}}, nil
+	}
+	offset := 0
+	if raw := strings.TrimSpace(req.Offset); raw != "" {
+		if parsed, perr := strconv.Atoi(raw); perr == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+	limit := int(req.Limit)
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	// +1 строка распознаёт «есть ещё страница» без отдельного COUNT.
+	page, err := store.PopularBots(ctx, offset, limit+1)
+	if err != nil {
+		return nil, internalErr()
+	}
+	hasMore := len(page) > limit
+	if hasMore {
+		page = page[:limit]
+	}
+	ids := make([]int64, 0, len(page))
+	for _, p := range page {
+		ids = append(ids, p.BotUserID)
+	}
+	users := tgUsersForViewer(userID, r.domainUsersForIDs(ctx, userID, ids))
+	out := &tg.BotsPopularAppBots{Users: users}
+	if hasMore {
+		out.SetNextOffset(strconv.Itoa(offset + len(page)))
+	}
+	return out, nil
+}
+
+// popularBotsStore — чтение списка популярных ботов (реализуется
+// postgres.BotStore; memory-стор возвращает пустой список через отсутствие
+// интерфейса — клиент получает пустой результат, как раньше).
+type popularBotsStore interface {
+	PopularBots(ctx context.Context, offset, limit int) ([]domain.PopularBot, error)
 }
 
 func (r *Router) onBotsAddPreviewMedia(ctx context.Context, req *tg.BotsAddPreviewMediaRequest) (*tg.BotPreviewMedia, error) {

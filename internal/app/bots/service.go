@@ -602,6 +602,36 @@ func (s *Service) ListOwnedBots(ctx context.Context, ownerUserID int64) ([]domai
 	return out, nil
 }
 
+// botPopularitySetter (раунд 56) — опциональная способность хранилища:
+// обновление месячной аудитории и флага популярности бота
+// (bots.monthly_users / bots.is_popular_bot, миграция 0205). Реализуется
+// postgres.BotStore; memory-стор поддержку не даёт — действие вернёт ошибку.
+type botPopularitySetter interface {
+	SetBotPopularity(ctx context.Context, botUserID int64, monthlyUsers int64, popular bool) (int, error)
+}
+
+// SetBotPopularity обновляет метрики популярности бота для списка
+// bots.getPopularAppBots (админ-действие set-bot-popularity). Системным ботам
+// флаг недоступен.
+func (s *Service) SetBotPopularity(ctx context.Context, botUserID int64, monthlyUsers int64, popular bool) (int, error) {
+	if s == nil || s.bots == nil || botUserID <= 0 {
+		return 0, domain.ErrBotNotFound
+	}
+	if domain.IsSystemUserID(botUserID) {
+		return 0, domain.ErrBotNotFound
+	}
+	setter, ok := s.bots.(botPopularitySetter)
+	if !ok {
+		return 0, fmt.Errorf("bot popularity is not supported by the configured store")
+	}
+	version, err := setter.SetBotPopularity(ctx, botUserID, monthlyUsers, popular)
+	if err != nil {
+		return 0, err
+	}
+	s.invalidateBotReadCaches(ctx, botUserID)
+	return version, nil
+}
+
 // botAccountDeleter is the optional store capability used to permanently delete
 // a user-created bot. Only the Postgres store implements it, so the memory store
 // and other BotStore mocks are unaffected.

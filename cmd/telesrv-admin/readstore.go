@@ -565,15 +565,16 @@ type ServiceAccountRow struct {
 	Bot       bool   `json:"bot"`
 }
 
-// ServiceAccounts (раунд 55) — список аккаунтов с флагом service_account
-// (не удалённых), до 200 строк по возрастанию id.
+// ServiceAccounts (раунды 55–56) — список ВСЕХ аккаунтов и ботов из таблицы
+// users с флагом service_account (не удалённых) для выпадающего списка
+// отправителя «неизвестного пользователя» в выдаче звёзд и TON.
 func (s *readStore) ServiceAccounts(ctx context.Context) ([]ServiceAccountRow, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT id, COALESCE(username, ''), COALESCE(first_name, ''), COALESCE(last_name, ''), is_bot
 FROM users
 WHERE service_account AND COALESCE(deleted, false) = false
 ORDER BY id
-LIMIT 200`)
+LIMIT 1000`)
 	if err != nil {
 		return nil, fmt.Errorf("list service accounts: %w", err)
 	}
@@ -646,6 +647,10 @@ type BotRow struct {
 	OwnerUserID int64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// Раунд 56: популярность бота (миграция 0205) — месячная аудитория и флаг
+	// отображения в списке популярных ботов (bots.getPopularAppBots).
+	MonthlyUsers int64
+	PopularBot   bool
 }
 
 type BotDetail struct {
@@ -668,7 +673,8 @@ func (s *readStore) ListBots(ctx context.Context, beforeID int64, limit int) ([]
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT u.id, COALESCE(NULLIF(u.username, ''), p.username_lower, ''), u.first_name, u.last_name, u.verified, u.scam, u.fake,
-        COALESCE(b.owner_user_id, 0), u.created_at, u.updated_at
+        COALESCE(b.owner_user_id, 0), u.created_at, u.updated_at,
+        COALESCE(b.monthly_users, 0), COALESCE(b.is_popular_bot, false)
 FROM users u
 LEFT JOIN bots b ON b.bot_user_id = u.id
 LEFT JOIN peer_usernames p ON p.peer_type = 'user' AND p.peer_id = u.id AND p.editable
@@ -682,7 +688,7 @@ LIMIT $2`, beforeID, limit+1)
 	out := make([]BotRow, 0, limit+1)
 	for rows.Next() {
 		var item BotRow
-		if err := rows.Scan(&item.ID, &item.Username, &item.FirstName, &item.LastName, &item.Verified, &item.Scam, &item.Fake, &item.OwnerUserID, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Username, &item.FirstName, &item.LastName, &item.Verified, &item.Scam, &item.Fake, &item.OwnerUserID, &item.CreatedAt, &item.UpdatedAt, &item.MonthlyUsers, &item.PopularBot); err != nil {
 			return nil, false, err
 		}
 		item.System = domain.IsSystemUserID(item.ID)
@@ -710,7 +716,8 @@ func (s *readStore) SearchBots(ctx context.Context, q string) ([]BotRow, error) 
 	username := strings.ToLower(strings.TrimPrefix(q, "@"))
 	rows, err := s.pool.Query(ctx, `
 SELECT u.id, COALESCE(NULLIF(u.username, ''), p.username_lower, ''), u.first_name, u.last_name, u.verified, u.scam, u.fake,
-        COALESCE(b.owner_user_id, 0), u.created_at, u.updated_at
+        COALESCE(b.owner_user_id, 0), u.created_at, u.updated_at,
+        COALESCE(b.monthly_users, 0), COALESCE(b.is_popular_bot, false)
 FROM users u
 LEFT JOIN bots b ON b.bot_user_id = u.id
 LEFT JOIN peer_usernames p ON p.peer_type = 'user' AND p.peer_id = u.id AND p.editable
@@ -724,7 +731,7 @@ LIMIT $3`, id, username, accountSearchLimit)
 	out := make([]BotRow, 0)
 	for rows.Next() {
 		var item BotRow
-		if err := rows.Scan(&item.ID, &item.Username, &item.FirstName, &item.LastName, &item.Verified, &item.Scam, &item.Fake, &item.OwnerUserID, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Username, &item.FirstName, &item.LastName, &item.Verified, &item.Scam, &item.Fake, &item.OwnerUserID, &item.CreatedAt, &item.UpdatedAt, &item.MonthlyUsers, &item.PopularBot); err != nil {
 			return nil, err
 		}
 		item.System = domain.IsSystemUserID(item.ID)
@@ -738,13 +745,15 @@ func (s *readStore) BotDetail(ctx context.Context, botUserID int64) (BotDetail, 
 	err := s.pool.QueryRow(ctx, `
 SELECT u.id, COALESCE(NULLIF(u.username, ''), p.username_lower, ''), u.first_name, u.last_name, u.about, u.verified, u.scam, u.fake,
         COALESCE(b.owner_user_id, 0), COALESCE(b.description, ''),
-        u.created_at, u.updated_at
+        u.created_at, u.updated_at,
+        COALESCE(b.monthly_users, 0), COALESCE(b.is_popular_bot, false)
 FROM users u
 LEFT JOIN bots b ON b.bot_user_id = u.id
 LEFT JOIN peer_usernames p ON p.peer_type = 'user' AND p.peer_id = u.id AND p.editable
 WHERE u.id = $1 AND u.is_bot AND u.deleted_at IS NULL`, botUserID).Scan(
 		&out.Bot.ID, &out.Bot.Username, &out.Bot.FirstName, &out.Bot.LastName, &out.About, &out.Bot.Verified, &out.Bot.Scam, &out.Bot.Fake,
 		&out.Bot.OwnerUserID, &out.Description, &out.Bot.CreatedAt, &out.Bot.UpdatedAt,
+		&out.Bot.MonthlyUsers, &out.Bot.PopularBot,
 	)
 	if err != nil {
 		return out, fmt.Errorf("get bot: %w", err)

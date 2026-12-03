@@ -275,8 +275,18 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                 // stars — количество звёзд, transaction_id (flags.1) — привязка
                 // к транзакции леджера. Без crypto-пары клиент рисовал
                 // «gift worth XTR N».
+                // Раунд 56: stars=0 легален для чисто TON-подарка — выдача TON
+                // использует messageActionGiftStars с crypto-парой: заголовок
+                // клиента «[пользователь] отправил(а) Вам подарок стоимостью
+                // N TON (~ $X)» собирается из ActionGiftInbound с un1=отправитель,
+                // чего messageActionGiftTon дать не может (фиксированная строка
+                // ActionGiftTonInbound без имени). Требование stars>0 снято при
+                // заданной crypto-паре.
                 action := m.ServiceAction.GiftStars
-                if action == nil || action.Currency == "" || action.Amount <= 0 || action.Stars <= 0 {
+                if action == nil || action.Currency == "" || action.Amount <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                if action.Stars <= 0 && (action.CryptoCurrency == "" || action.CryptoAmount <= 0) {
                         return &tg.MessageActionEmpty{}
                 }
                 out := &tg.MessageActionGiftStars{
@@ -340,6 +350,13 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         Currency: action.Currency,
                         Amount:   action.Amount,
                         Days:     action.Days,
+                }
+                // Раунд 56: crypto-пара (flags.0) — цена подписки «n TON (~ n $)»
+                // в заголовке ActionGiftInbound; без неё клиент показывает только
+                // фиат formatCurrency(amount, currency).
+                if action.CryptoCurrency != "" && action.CryptoAmount > 0 {
+                        out.SetCryptoCurrency(action.CryptoCurrency)
+                        out.SetCryptoAmount(action.CryptoAmount)
                 }
                 if action.Message.Text != "" {
                         out.SetMessage(tg.TextWithEntities{

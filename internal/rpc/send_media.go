@@ -403,14 +403,16 @@ func (r *Router) onMessagesSendMedia(ctx context.Context, req *tg.MessagesSendMe
         if err != nil {
                 return nil, err
         }
-        // Раунд 55: Emoji Stake — ставки в TON делаются ТОЛЬКО в диалоге с
-        // служебным аккаунтом 777000 (inputMediaStakeDice обрабатывается
-        // агрегатом раунда до generic-резолвера медиа).
+        // Раунд 55: Emoji Stake — inputMediaStakeDice обрабатывается агрегатом
+        // раунда до generic-резолвера медиа. Раунд 56: бросок разрешён в ЛЮБОМ
+        // чате (ставка списывается у бросающего, сообщение-квитанция уходит в
+        // целевой чат); ботам бросать нельзя — кроме служебных (флаг
+        // service_account).
         if stake, isStake := req.Media.(*tg.InputMediaStakeDice); isStake {
-                if peer.Type != domain.PeerTypeUser || peer.ID != domain.OfficialSystemUserID {
+                if r.userIsBot(ctx, userID) && !r.actorIsServiceAccount(ctx, r.deps.GiftActorRules, userID) {
                         return nil, mediaInvalidErr()
                 }
-                return r.onEmojiStakeDice(ctx, userID, req, stake)
+                return r.onEmojiStakeDice(ctx, userID, peer, req, stake)
         }
         voiceOrRound, err := r.preflightVoiceOrRound(ctx, []tg.InputMediaClass{req.Media})
         if err != nil {

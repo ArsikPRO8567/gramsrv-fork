@@ -30,6 +30,17 @@ func GiftStarsCryptoAmount(stars int64) int64 {
         return stars * GiftStarsNanotonPerStar
 }
 
+// PremiumGiftTonNanoton переводит звёздную цену подписки (план Premium) в
+// нанотоны по серверному курсу звезды: подарок Premium в сервисном сообщении
+// messageActionGiftPremium (раунд 56) стоит «n TON (~ n $)», где n TON —
+// звёздная цена плана × GiftStarsNanotonPerStar.
+func PremiumGiftTonNanoton(stars int64) int64 {
+        if stars <= 0 {
+                return 0
+        }
+        return stars * GiftStarsNanotonPerStar
+}
+
 // GiftTonUsdCents возвращает фиат-эквивалент нанотонов в центах USD
 // (мелкие единицы Currency для messageActionGiftStars/GiftTon).
 // Округление к ближайшему центу: 626800000 нанотонов → 187 центов ($1.87),

@@ -1,4 +1,4 @@
-import { ArrowLeft, BadgeCheck, ImagePlus, KeyRound, Trash2 } from "lucide-react";
+import { ArrowLeft, BadgeCheck, ImagePlus, KeyRound, TrendingUp, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
@@ -23,6 +23,10 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [avatarRefresh, setAvatarRefresh] = useState(0);
+  // Раунд 56: редактор популярности бота (месячная аудитория + флаг
+  // is_popular_bot для bots.getPopularAppBots).
+  const [monthlyUsers, setMonthlyUsers] = useState("");
+  const [popularFlag, setPopularFlag] = useState(false);
   const canReadToken = useCan(permissionBotTokenRead);
 
   async function load() {
@@ -41,6 +45,12 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
     void load();
   }, [id]);
 
+  useEffect(() => {
+    if (!detail) return;
+    setMonthlyUsers(detail.Bot.MonthlyUsers > 0 ? String(detail.Bot.MonthlyUsers) : "");
+    setPopularFlag(detail.Bot.PopularBot);
+  }, [detail?.Bot.ID, detail?.Bot.MonthlyUsers, detail?.Bot.PopularBot]);
+
   if (error) {
     return <Alert>{error}</Alert>;
   }
@@ -50,6 +60,7 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
 
   const bot = detail.Bot;
   const botName = `${bot.FirstName} ${bot.LastName}`.trim();
+  const popularityUsers = Number(monthlyUsers.trim() || "0");
   return (
     <PageFrame
       title={t("bots.detailTitle", { id: bot.ID })}
@@ -80,6 +91,35 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
               <Summary label={t("common.updatedAt")} value={formatDate(bot.UpdatedAt) || "-"} />
               <Summary label={t("account.createdAt")} value={formatDate(bot.CreatedAt) || "-"} />
             </div>
+            {!bot.System && (
+              <section className="section-block">
+                <SectionHead title={t("bots.popularityTitle")} text={t("bots.popularityHint")} />
+                <div className="premium-operation-bar">
+                  <label className="form-field">
+                    <span>{t("bots.monthlyUsers")}</span>
+                    <input aria-label={t("bots.monthlyUsers")} type="number" min={0} value={monthlyUsers}
+                      placeholder="0"
+                      onChange={(event) => setMonthlyUsers(event.target.value)} />
+                  </label>
+                  <label className="form-field">
+                    <span>{t("bots.popular")}</span>
+                    <label className="gift-switch">
+                      <input type="checkbox" checked={popularFlag}
+                        onChange={(event) => setPopularFlag(event.target.checked)} />
+                      <span className="gift-switch-track"><span /></span>
+                      {popularFlag ? t("common.enabled") : t("common.disabled")}
+                    </label>
+                  </label>
+                  <div className="premium-action-submit">
+                    <ActionButton compact tone="neutral" icon={<TrendingUp size={14} />} label={t("bots.savePopularity")}
+                      path="/api/actions/set-bot-popularity"
+                      disabled={!Number.isSafeInteger(popularityUsers) || popularityUsers < 0}
+                      payload={() => ({ bot_user_id: bot.ID, monthly_users: popularityUsers, popular: popularFlag })}
+                      onDone={load} />
+                  </div>
+                </div>
+              </section>
+            )}
             {detail.About && <p className="about-text">{detail.About}</p>}
             {detail.Description && detail.Description.trim() !== detail.About.trim() && <p className="about-text">{detail.Description}</p>}
             <section className="section-block">

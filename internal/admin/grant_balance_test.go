@@ -49,10 +49,10 @@ func (f *fakeBalanceGrants) AdminCreditChannelTon(_ context.Context, channelID, 
 }
 
 type fakeGiftMessages struct {
-	starsMessages []domain.MessageGiftStarsAction
-	tonMessages   []domain.MessageGiftTonAction
-	lastKeys      []string
-	lastSender    int64
+	starsMessages   []domain.MessageGiftStarsAction
+	premiumMessages []domain.MessageGiftPremiumAction
+	lastKeys        []string
+	lastSender      int64
 }
 
 func (f *fakeGiftMessages) SendSystemGiftStarsServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftStarsAction, _ int) error {
@@ -62,9 +62,10 @@ func (f *fakeGiftMessages) SendSystemGiftStarsServiceMessage(_ context.Context, 
 	return nil
 }
 
-func (f *fakeGiftMessages) SendSystemGiftTonServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftTonAction, _ int) error {
+// Round 56: premium grant receipt message (messageActionGiftPremium).
+func (f *fakeGiftMessages) SendSystemGiftPremiumServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftPremiumAction, _ int) error {
 	f.lastSender = senderUserID
-	f.tonMessages = append(f.tonMessages, action)
+	f.premiumMessages = append(f.premiumMessages, action)
 	f.lastKeys = append(f.lastKeys, grantKey)
 	return nil
 }
@@ -115,12 +116,18 @@ func TestGrantBalanceTonUserWithServiceMessage(t *testing.T) {
 	if grants.lastDescription != "manual top-up" || grants.lastTitle != "" {
 		t.Fatalf("description=%q title=%q, want comment-only projection", grants.lastDescription, grants.lastTitle)
 	}
-	if len(gifts.tonMessages) != 1 {
-		t.Fatalf("ton service messages = %d, want 1", len(gifts.tonMessages))
+	// Раунд 56: выдача TON уходит как messageActionGiftStars с crypto-парой
+	// (stars=0) — заголовок клиента «[пользователь] отправил(а) Вам подарок
+	// стоимостью n TON (~ n $)» с именем отправителя.
+	if len(gifts.starsMessages) != 1 {
+		t.Fatalf("ton service messages = %d, want 1", len(gifts.starsMessages))
 	}
-	msg := gifts.tonMessages[0]
+	msg := gifts.starsMessages[0]
 	if msg.CryptoCurrency != "TON" || msg.CryptoAmount != 1_500_000_000 || msg.Currency != "USD" || msg.Amount <= 0 {
 		t.Fatalf("ton action = %+v, want crypto TON + usd equivalent", msg)
+	}
+	if msg.Stars != 0 {
+		t.Fatalf("ton action stars = %d, want 0 (no stars granted)", msg.Stars)
 	}
 	// Раунд 55: привязка к транзакции леджера (transaction_id).
 	if msg.TransactionID != "ton_generated_id" {
@@ -239,8 +246,8 @@ func TestGrantBalanceLegacyRequestUnchanged(t *testing.T) {
 	if stars.lastReason != domain.StarsReasonAdjust || stars.lastDesc != "audit reason" || stars.lastTitle != "Admin Stars grant" {
 		t.Fatalf("legacy credit = reason %s desc %q title %q", stars.lastReason, stars.lastDesc, stars.lastTitle)
 	}
-	if len(gifts.starsMessages) != 0 || len(gifts.tonMessages) != 0 {
-		t.Fatalf("legacy grant sent service messages: %+v/%+v", gifts.starsMessages, gifts.tonMessages)
+	if len(gifts.starsMessages) != 0 || len(gifts.premiumMessages) != 0 {
+		t.Fatalf("legacy grant sent service messages: %+v/%+v", gifts.starsMessages, gifts.premiumMessages)
 	}
 }
 

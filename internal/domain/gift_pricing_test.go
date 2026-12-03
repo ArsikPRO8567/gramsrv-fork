@@ -37,11 +37,14 @@ func TestGiftTonUsdCents(t *testing.T) {
 
 func TestDiceStakePayout(t *testing.T) {
 	params := DiceStakeParams()
-	if len(params) != 6 {
-		t.Fatalf("params = %v, want 6 values", params)
+	// Round 56: exactly 7 values, as the original server's payout table
+	// (x0, x0.3, x0.6, x1.3, x1.6, x2.0 and the display-only x7.0 triple);
+	// the client sheet renders the table only when params.size() == 7.
+	if len(params) != 7 {
+		t.Fatalf("params = %v, want 7 values", params)
 	}
 	const stake = 100_000_000 // 0.1 TON
-	cases := map[int]int64{1: 0, 2: 0, 3: 0, 4: 150_000_000, 5: 200_000_000, 6: 300_000_000}
+	cases := map[int]int64{1: 0, 2: 30_000_000, 3: 60_000_000, 4: 130_000_000, 5: 160_000_000, 6: 200_000_000}
 	for value, want := range cases {
 		if got := DiceStakePayout(stake, value); got != want {
 			t.Fatalf("payout(value=%d) = %d, want %d", value, got, want)

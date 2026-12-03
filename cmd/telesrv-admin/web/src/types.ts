@@ -165,6 +165,10 @@ export type BotRow = {
   OwnerUserID: number;
   CreatedAt: string;
   UpdatedAt: string;
+  // Round 56: bot popularity (migration 0205) - monthly audience and the
+  // is_popular_bot flag for bots.getPopularAppBots.
+  MonthlyUsers: number;
+  PopularBot: boolean;
 };
 
 export type BotDetail = {

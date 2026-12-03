@@ -10,14 +10,18 @@ import (
 	"telesrv/internal/domain"
 )
 
-// Раунд 55: игра «Emoji Stake» — кости со ставками в TON в диалоге со
-// служебным аккаунтом 777000 (Layer 221). Клиент запрашивает
-// messages.getEmojiGameInfo (панель игры) и делает ставку
+// Раунд 55: игра «Emoji Stake» — кости со ставками в TON (Layer 221). Клиент
+// запрашивает messages.getEmojiGameInfo (панель игры) и делает ставку
 // messages.sendMedia с inputMediaStakeDice{game_hash, ton_amount,
 // client_seed}. Сервер атомарно списывает ставку с TON-леджера игрока от
 // имени 777000 (заголовок «Emoji Stake»), бросает кубик 1–6, зачисляет
 // выигрыш от имени 777000 той же транзакцией и сохраняет сообщение с
 // messageMediaDice{value, game_outcome: messages.emojiGameOutcome}.
+//
+// Раунд 56: бросать можно в ЛЮБОМ чате — сообщение-квитанция уходит в
+// целевой чат (динамический peer), леджерные проводки по-прежнему идут
+// между игроком и 777000 с заголовком «Emoji Stake». Боты бросать не могут
+// (исключение — служебные аккаунты, проверка в onMessagesSendMedia).
 
 // emojiStakeTitle — заголовок транзакций раунда в истории TON-баланса
 // («списание и зачисление от имени 777000, с использованием заголовка
@@ -55,10 +59,10 @@ func (r *Router) emojiStakeInfo(ctx context.Context, userID int64) (tg.MessagesE
 }
 
 // onEmojiStakeDice проводит ставку: Settlement (списание + выигрыш) и запись
-// сообщения-квитанции в диалог с 777000 через полный private-send агрегат.
-// Вызывается из onMessagesSendMedia до generic resolveInputMedia, когда peer
-// — 777000, а медиа — inputMediaStakeDice.
-func (r *Router) onEmojiStakeDice(ctx context.Context, userID int64, req *tg.MessagesSendMediaRequest, stake *tg.InputMediaStakeDice) (tg.UpdatesClass, error) {
+// сообщения-квитанции в целевой чат через полный private-send агрегат.
+// Раунд 56: peer — любой чат из onMessagesSendMedia (медиа
+// inputMediaStakeDice); раньше бросок был привязан к диалогу с 777000.
+func (r *Router) onEmojiStakeDice(ctx context.Context, userID int64, peer domain.Peer, req *tg.MessagesSendMediaRequest, stake *tg.InputMediaStakeDice) (tg.UpdatesClass, error) {
 	if r.deps.Gifts == nil {
 		return nil, internalErr()
 	}
@@ -116,7 +120,7 @@ func (r *Router) onEmojiStakeDice(ctx context.Context, userID int64, req *tg.Mes
 	if ferr != nil {
 		fingerprint = nil
 	}
-	updates, _, err := r.sendOutgoing(ctx, userID, domain.Peer{Type: domain.PeerTypeUser, ID: domain.OfficialSystemUserID}, outgoingSend{
+	updates, _, err := r.sendOutgoing(ctx, userID, peer, outgoingSend{
 		randomID:               req.RandomID,
 		idempotencyFingerprint: fingerprint,
 		message:                req.Message,

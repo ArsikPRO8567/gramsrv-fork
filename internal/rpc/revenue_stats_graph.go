@@ -34,6 +34,25 @@ import (
 //               звёзд) — включает денежные форматтеры оси и тултипа; без неё
 //               клиент печатает «сырые» int64.
 //
+//      Раунд 56 (локализация валюты в тултипе): клиентский ChartData читает
+//      ВСЕ ЧЕТЫРЕ ключа форматтеров внутри одного try-блока:
+//
+//          try {
+//              xTickFormatter  = getFormatter(json.getString("xTickFormatter"));
+//              yTickFormatter  = getFormatter(json.getString("yTickFormatter"));
+//              xTooltipFormatter = getFormatter(json.getString("xTooltipFormatter"));
+//              yTooltipFormatter = getFormatter(json.getString("yTooltipFormatter"));
+//          } catch (Exception ignore) {}
+//
+//      JSONObject.getString(key) бросает JSONException, если ключа нет, —
+//      исключение прерывает весь блок, и yTickFormatter/yTooltipFormatter
+//      остаются нулями, даже когда они заданы в JSON. Ровно это происходило
+//      с графиком «Полученные звёзды»: при нажатии на столбец клиент рисовал
+//      тултип «Revenue 1,00M» сырым числом без строки «Поступления в USD
+//      ≈$X» и без звёздных подписей оси. Поэтому в JSON обязательны все
+//      четыре ключа: ось X не требует денежного форматтера — там достаточно
+//      любой строки без подстрок "TON"/"XTR" (getFormatter вернёт 0).
+//
 // revenue_graph — обязательное поле конструктора
 // payments.starsRevenueStats#6c207376: Encoder падает с
 // "field revenue_graph is nil" и весь RPC публикуется как INTERNAL, поэтому
@@ -85,7 +104,12 @@ func revenueStatsGraph(series []int64, startDay int64, ton bool) *tg.StatsGraph 
         b.WriteString(name)
         b.WriteString(`"},"colors":{"y0":"`)
         b.WriteString(color)
-        b.WriteString(`"},"yTickFormatter":"`)
+        // Раунд 56: ВСЕ ЧЕТЫРЕ ключа форматтеров обязательны — клиентский парсер
+        // читает их одним try-блоком, и отсутствие любого из них (getString
+        // бросает JSONException) обнуляет и денежные форматтеры оси/тултипа.
+        // "day" не содержит "TON"/"XTR", поэтому getFormatter даёт для оси X
+        // нейтральный форматтер 0 (даты рендерятся daysLookup'ом).
+        b.WriteString(`"},"xTickFormatter":"day","xTooltipFormatter":"day","yTickFormatter":"`)
         b.WriteString(formatter)
         b.WriteString(`","yTooltipFormatter":"`)
         b.WriteString(formatter)

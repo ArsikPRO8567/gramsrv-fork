@@ -107,6 +107,11 @@ func TestRevenueStatsGraphJSONShape(t *testing.T) {
 	if formatters := [2]any{payload["yTickFormatter"], payload["yTooltipFormatter"]}; formatters[0] != "TON" || formatters[1] != "TON" {
 		t.Fatalf("ton formatters = %#v, want TON", formatters)
 	}
+	// Round 56: all four formatter keys are mandatory - the client ChartData
+	// reads them in one try-block; any missing key zeroes the money formatters.
+	if xs2 := [2]any{payload["xTickFormatter"], payload["xTooltipFormatter"]}; xs2[0] != "day" || xs2[1] != "day" {
+		t.Fatalf("ton x formatters = %#v, want day", xs2)
+	}
 
 	stars := revenueStatsGraph(series, startDay, false)
 	starPayload := revenueStatsGraphJSON(t, stars)
@@ -114,8 +119,11 @@ func TestRevenueStatsGraphJSONShape(t *testing.T) {
 	if !ok || starColors["y0"] != "gold#f5a623" {
 		t.Fatalf("stars colors = %#v, want gold#f5a623", starPayload["colors"])
 	}
-	if starPayload["yTickFormatter"] != "XTR" {
-		t.Fatalf("stars formatter = %#v, want XTR", starPayload["yTickFormatter"])
+	if starPayload["yTickFormatter"] != "XTR" || starPayload["yTooltipFormatter"] != "XTR" {
+		t.Fatalf("stars formatters = %#v/%#v, want XTR", starPayload["yTickFormatter"], starPayload["yTooltipFormatter"])
+	}
+	if starPayload["xTickFormatter"] != "day" || starPayload["xTooltipFormatter"] != "day" {
+		t.Fatalf("stars x formatters = %#v/%#v, want day", starPayload["xTickFormatter"], starPayload["xTooltipFormatter"])
 	}
 }
 

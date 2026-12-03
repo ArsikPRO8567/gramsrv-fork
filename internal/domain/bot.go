@@ -266,6 +266,21 @@ type BotProfile struct {
 	AppSettings       *BotAppSettings
 }
 
+// BotPopularity (раунд 56) — показатели популярности бота в таблице bots:
+// месячная аудитория и флаг отображения в списке популярных ботов
+// (bots.getPopularAppBots).
+type BotPopularity struct {
+	MonthlyUsers int64 // число пользователей бота в месяц (bots.monthly_users)
+	Popular      bool  // bots.is_popular_bot — активный флаг = бот в списке
+}
+
+// PopularBot — строка списка популярных ботов: ID бота и его месячная
+// аудитория (сортировка списка — по аудитории по убыванию).
+type PopularBot struct {
+	BotUserID    int64
+	MonthlyUsers int64
+}
+
 // BotChatState 是内置 bot（当前仅 BotFather）与某用户的对话状态机持久态。
 type BotChatState struct {
 	BotUserID int64

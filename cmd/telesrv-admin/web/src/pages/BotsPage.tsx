@@ -128,6 +128,8 @@ export function BotsPage({ navigate }: { navigate: Navigate }) {
               <th>{t("bots.owner")}</th>
               <th>{t("common.verified")}</th>
               <th>{t("bots.type")}</th>
+              <th>{t("bots.monthlyUsers")}</th>
+              <th>{t("bots.popular")}</th>
               <th>{t("account.createdAt")}</th>
               <th></th>
             </tr>
@@ -141,11 +143,13 @@ export function BotsPage({ navigate }: { navigate: Navigate }) {
                 <td className="mono">{row.OwnerUserID > 0 ? row.OwnerUserID : "-"}</td>
                 <td>{row.Verified ? <Badge tone="good"><BadgeCheck size={12} /> {t("common.verified")}</Badge> : <Badge>{t("account.notVerified")}</Badge>} <ScamFakeBadges scam={row.Scam} fake={row.Fake} /></td>
                 <td>{row.System ? <Badge tone="warn">{t("bots.system")}</Badge> : <Badge>{t("bots.user")}</Badge>}</td>
+                <td className="mono">{row.MonthlyUsers > 0 ? row.MonthlyUsers.toLocaleString() : "-"}</td>
+                <td>{row.PopularBot ? <Badge tone="good">{t("bots.popular")}</Badge> : <Badge>-</Badge>}</td>
                 <td>{formatDate(row.CreatedAt)}</td>
                 <td><button className="row-link" onClick={() => navigate(`/bots/${row.ID}`)}><Bot size={14} /> {t("common.detail")} <ChevronRight size={14} /></button></td>
               </tr>
             ))}
-            {rows.length === 0 && <EmptyRow colSpan={8} />}
+            {rows.length === 0 && <EmptyRow colSpan={10} />}
           </tbody>
         </table>
       </div>
