@@ -1,13 +1,13 @@
 package rpc
 
 import (
-	"errors"
-	"fmt"
+        "errors"
+        "fmt"
 
-	"github.com/iamxvbaba/td/tgerr"
+        "github.com/iamxvbaba/td/tgerr"
 
-	"telesrv/internal/app/auth"
-	"telesrv/internal/domain"
+        "telesrv/internal/app/auth"
+        "telesrv/internal/domain"
 )
 
 // 本文件集中构造所有 rpc_error：error_code 遵循 Telegram 约定（4xx 客户端 / 5xx 服务端），
@@ -94,7 +94,7 @@ func richMessageTooLongErr() error { return tgerr.New(400, "RICH_MESSAGE_TOO_LON
 func richMessageDateInvalidErr() error { return tgerr.New(400, "RICH_MESSAGE_DATE_INVALID") }
 
 func richMessageMediaUnsupportedErr() error {
-	return tgerr.New(400, "RICH_MESSAGE_MEDIA_UNSUPPORTED")
+        return tgerr.New(400, "RICH_MESSAGE_MEDIA_UNSUPPORTED")
 }
 
 func webpageMediaEmptyErr() error { return tgerr.New(400, "WEBPAGE_MEDIA_EMPTY") }
@@ -141,10 +141,10 @@ func accessTokenInvalidErr() error { return tgerr.New(400, "ACCESS_TOKEN_INVALID
 
 // importBotAuthorizationErr 把 bot 登录业务错误映射为 rpc_error。
 func importBotAuthorizationErr(err error) error {
-	if errors.Is(err, domain.ErrBotTokenInvalid) {
-		return accessTokenInvalidErr()
-	}
-	return internalErr()
+        if errors.Is(err, domain.ErrBotTokenInvalid) {
+                return accessTokenInvalidErr()
+        }
+        return internalErr()
 }
 
 func shortcutInvalidErr() error { return tgerr.New(400, "SHORTCUT_INVALID") }
@@ -154,7 +154,7 @@ func effectIDInvalidErr() error { return tgerr.New(400, "EFFECT_ID_INVALID") }
 func paymentUnsupportedErr() error { return tgerr.New(406, "PAYMENT_UNSUPPORTED") }
 
 func allowPaymentRequiredErr(stars int64) error {
-	return tgerr.New(403, fmt.Sprintf("ALLOW_PAYMENT_REQUIRED_%d", stars))
+        return tgerr.New(403, fmt.Sprintf("ALLOW_PAYMENT_REQUIRED_%d", stars))
 }
 
 func balanceTooLowErr() error { return tgerr.New(400, "BALANCE_TOO_LOW") }
@@ -213,16 +213,16 @@ func themeInvalidErr() error { return tgerr.New(400, "THEME_INVALID") }
 
 // themeErr 把自定义云主题(account.createTheme 等)的 domain 错误映射为 tgerr。
 func themeErr(err error) error {
-	switch {
-	case errors.Is(err, domain.ErrThemeFormatInvalid):
-		return tgerr.New(400, "THEME_FORMAT_INVALID")
-	case errors.Is(err, domain.ErrThemeSlugTaken):
-		return tgerr.New(400, "THEME_SLUG_INVALID")
-	case errors.Is(err, domain.ErrThemeInvalid), errors.Is(err, domain.ErrThemeNotFound):
-		return tgerr.New(400, "THEME_INVALID")
-	default:
-		return internalErr()
-	}
+        switch {
+        case errors.Is(err, domain.ErrThemeFormatInvalid):
+                return tgerr.New(400, "THEME_FORMAT_INVALID")
+        case errors.Is(err, domain.ErrThemeSlugTaken):
+                return tgerr.New(400, "THEME_SLUG_INVALID")
+        case errors.Is(err, domain.ErrThemeInvalid), errors.Is(err, domain.ErrThemeNotFound):
+                return tgerr.New(400, "THEME_INVALID")
+        default:
+                return internalErr()
+        }
 }
 
 func colorInvalidErr() error { return tgerr.New(400, "COLOR_INVALID") }
@@ -302,6 +302,10 @@ func passwordHashInvalidErr() error   { return tgerr.New(400, "PASSWORD_HASH_INV
 func srpIDInvalidErr() error          { return tgerr.New(400, "SRP_ID_INVALID") }
 func srpPasswordChangedErr() error    { return tgerr.New(400, "SRP_PASSWORD_CHANGED") }
 func newSettingsInvalidErr() error    { return tgerr.New(400, "NEW_SETTINGS_INVALID") }
+
+// tmpPasswordInvalidErr 表示 account.getTmpPassword 令牌缺失/过期/属主不符
+// （Layer 232+ 礼物提现使用）。
+func tmpPasswordInvalidErr() error    { return tgerr.New(400, "TMP_PASSWORD_INVALID") }
 func newSaltInvalidErr() error        { return tgerr.New(400, "NEW_SALT_INVALID") }
 func emailInvalidErr() error          { return tgerr.New(400, "EMAIL_INVALID") }
 func emailNotAllowedErr() error       { return tgerr.New(400, "EMAIL_NOT_ALLOWED") }
@@ -346,10 +350,10 @@ func scheduleDateInvalidErr() error { return tgerr.New(400, "SCHEDULE_DATE_INVAL
 
 // floodWaitErr 表示触发写操作限流。
 func floodWaitErr(seconds int) error {
-	if seconds <= 0 {
-		seconds = 1
-	}
-	return tgerr.New(420, fmt.Sprintf("FLOOD_WAIT_%d", seconds))
+        if seconds <= 0 {
+                seconds = 1
+        }
+        return tgerr.New(420, fmt.Sprintf("FLOOD_WAIT_%d", seconds))
 }
 
 // phoneNumberInvalidErr 表示手机号为空或格式非法（auth.sendCode/signIn/signUp）。
@@ -361,24 +365,24 @@ func phoneCodeInvalidErr() error    { return tgerr.New(400, "PHONE_CODE_INVALID"
 func phoneCodeExpiredErr() error    { return tgerr.New(400, "PHONE_CODE_EXPIRED") }
 
 func phoneChangeErr(err error) error {
-	switch {
-	case errors.Is(err, domain.ErrPhoneNumberInvalid):
-		return phoneNumberInvalidErr()
-	case errors.Is(err, domain.ErrPhoneNumberOccupied):
-		return phoneNumberOccupiedErr()
-	case errors.Is(err, domain.ErrPhoneCodeEmpty):
-		return phoneCodeEmptyErr()
-	case errors.Is(err, domain.ErrPhoneCodeInvalid):
-		return phoneCodeInvalidErr()
-	case errors.Is(err, domain.ErrPhoneCodeExpired):
-		return phoneCodeExpiredErr()
-	case errors.Is(err, domain.ErrPhoneChangeAuthInvalid):
-		return authKeyUnregisteredErr()
-	case errors.Is(err, domain.ErrPhoneChangeForbidden):
-		return tgerr.New(400, "BOT_METHOD_INVALID")
-	default:
-		return internalErr()
-	}
+        switch {
+        case errors.Is(err, domain.ErrPhoneNumberInvalid):
+                return phoneNumberInvalidErr()
+        case errors.Is(err, domain.ErrPhoneNumberOccupied):
+                return phoneNumberOccupiedErr()
+        case errors.Is(err, domain.ErrPhoneCodeEmpty):
+                return phoneCodeEmptyErr()
+        case errors.Is(err, domain.ErrPhoneCodeInvalid):
+                return phoneCodeInvalidErr()
+        case errors.Is(err, domain.ErrPhoneCodeExpired):
+                return phoneCodeExpiredErr()
+        case errors.Is(err, domain.ErrPhoneChangeAuthInvalid):
+                return authKeyUnregisteredErr()
+        case errors.Is(err, domain.ErrPhoneChangeForbidden):
+                return tgerr.New(400, "BOT_METHOD_INVALID")
+        default:
+                return internalErr()
+        }
 }
 
 // authKeyUnregisteredErr 表示请求要求登录态而当前连接未授权。
@@ -391,19 +395,19 @@ func callAlreadyAcceptedErr() error { return tgerr.New(400, "CALL_ALREADY_ACCEPT
 func callAlreadyDeclinedErr() error { return tgerr.New(400, "CALL_ALREADY_DECLINED") }
 func callOccupyFailedErr() error    { return tgerr.New(400, "CALL_OCCUPY_FAILED") }
 func callProtocolLayerInvalidErr() error {
-	return tgerr.New(400, "CALL_PROTOCOL_LAYER_INVALID")
+        return tgerr.New(400, "CALL_PROTOCOL_LAYER_INVALID")
 }
 func callProtocolCompatLayerInvalidErr() error {
-	return tgerr.New(400, "CALL_PROTOCOL_COMPAT_LAYER_INVALID")
+        return tgerr.New(400, "CALL_PROTOCOL_COMPAT_LAYER_INVALID")
 }
 func callProtocolFlagsInvalidErr() error {
-	return tgerr.New(400, "CALL_PROTOCOL_FLAGS_INVALID")
+        return tgerr.New(400, "CALL_PROTOCOL_FLAGS_INVALID")
 }
 
 func userIsBlockedErr() error         { return tgerr.New(400, "USER_IS_BLOCKED") }
 func userPrivacyRestrictedErr() error { return tgerr.New(403, "USER_PRIVACY_RESTRICTED") }
 func chatSendVoicesForbiddenErr() error {
-	return tgerr.New(403, "CHAT_SEND_VOICES_FORBIDDEN")
+        return tgerr.New(403, "CHAT_SEND_VOICES_FORBIDDEN")
 }
 
 // signalingDataInvalidErr 表示 phone.sendSignalingData 载荷超限或非法。
@@ -416,12 +420,12 @@ func groupCallAlreadyStartedErr() error   { return tgerr.New(400, "GROUPCALL_ALR
 func groupCallForbiddenErr() error        { return tgerr.New(403, "GROUPCALL_FORBIDDEN") }
 func publicChannelMissingErr() error      { return tgerr.New(403, "PUBLIC_CHANNEL_MISSING") }
 func groupCallSSRCDuplicateErr() error {
-	return tgerr.New(400, "GROUPCALL_SSRC_DUPLICATE_MUCH")
+        return tgerr.New(400, "GROUPCALL_SSRC_DUPLICATE_MUCH")
 }
 func groupCallJoinMissingErr() error { return tgerr.New(400, "GROUPCALL_JOIN_MISSING") }
 func groupCallNotModifiedErr() error { return tgerr.New(400, "GROUPCALL_NOT_MODIFIED") }
 func confWriteChainInvalidErr() error {
-	return tgerr.New(400, "CONF_WRITE_CHAIN_INVALID")
+        return tgerr.New(400, "CONF_WRITE_CHAIN_INVALID")
 }
 
 // 私聊端对端加密（Secret Chat / encrypted chat）错误；触发点见
@@ -436,87 +440,87 @@ func fileEmptyErr() error                 { return tgerr.New(400, "FILE_EMPTY") 
 
 // signInErr 把登录业务错误映射为客户端可识别的 rpc_error。
 func signInErr(err error) error {
-	switch {
-	case errors.Is(err, auth.ErrPhoneNumberInvalid),
-		errors.Is(err, auth.ErrSystemUserLoginForbidden):
-		return phoneNumberInvalidErr()
-	case errors.Is(err, auth.ErrCodeInvalid):
-		return tgerr.New(400, "PHONE_CODE_INVALID")
-	case errors.Is(err, auth.ErrCodeExpired):
-		return tgerr.New(400, "PHONE_CODE_EXPIRED")
-	case errors.Is(err, auth.ErrAuthKeyPermEmpty):
-		return tgerr.New(401, "AUTH_KEY_PERM_EMPTY")
-	case errors.Is(err, domain.ErrFirstNameInvalid):
-		return firstNameInvalidErr()
-	case errors.Is(err, domain.ErrSessionPasswordNeeded):
-		return sessionPasswordNeededErr()
-	default:
-		return internalErr()
-	}
+        switch {
+        case errors.Is(err, auth.ErrPhoneNumberInvalid),
+                errors.Is(err, auth.ErrSystemUserLoginForbidden):
+                return phoneNumberInvalidErr()
+        case errors.Is(err, auth.ErrCodeInvalid):
+                return tgerr.New(400, "PHONE_CODE_INVALID")
+        case errors.Is(err, auth.ErrCodeExpired):
+                return tgerr.New(400, "PHONE_CODE_EXPIRED")
+        case errors.Is(err, auth.ErrAuthKeyPermEmpty):
+                return tgerr.New(401, "AUTH_KEY_PERM_EMPTY")
+        case errors.Is(err, domain.ErrFirstNameInvalid):
+                return firstNameInvalidErr()
+        case errors.Is(err, domain.ErrSessionPasswordNeeded):
+                return sessionPasswordNeededErr()
+        default:
+                return internalErr()
+        }
 }
 
 // passkeyErr 映射 passkey(WebAuthn)错误。验证类失败统一返回 PASSKEY_INVALID,不泄漏
 // 具体哪一步失败(防探测);非验证类(store/内部)返回 500。
 func passkeyErr(err error) error {
-	switch {
-	case errors.Is(err, auth.ErrSystemUserLoginForbidden):
-		return tgerr.New(400, "PASSKEY_INVALID")
-	case errors.Is(err, domain.ErrPasskeyChallengeInvalid):
-		return tgerr.New(400, "PASSKEY_CHALLENGE_INVALID")
-	case errors.Is(err, domain.ErrPasskeyInvalid),
-		errors.Is(err, domain.ErrPasskeyNotFound),
-		errors.Is(err, domain.ErrPasskeyUserHandleInvalid):
-		return tgerr.New(400, "PASSKEY_INVALID")
-	default:
-		return internalErr()
-	}
+        switch {
+        case errors.Is(err, auth.ErrSystemUserLoginForbidden):
+                return tgerr.New(400, "PASSKEY_INVALID")
+        case errors.Is(err, domain.ErrPasskeyChallengeInvalid):
+                return tgerr.New(400, "PASSKEY_CHALLENGE_INVALID")
+        case errors.Is(err, domain.ErrPasskeyInvalid),
+                errors.Is(err, domain.ErrPasskeyNotFound),
+                errors.Is(err, domain.ErrPasskeyUserHandleInvalid):
+                return tgerr.New(400, "PASSKEY_INVALID")
+        default:
+                return internalErr()
+        }
 }
 
 func passwordErr(err error) error {
-	switch {
-	case errors.Is(err, domain.ErrPasswordHashInvalid):
-		return passwordHashInvalidErr()
-	case errors.Is(err, domain.ErrSRPIDInvalid):
-		return srpIDInvalidErr()
-	case errors.Is(err, domain.ErrSRPPasswordChanged):
-		return srpPasswordChangedErr()
-	case errors.Is(err, domain.ErrNewSettingsInvalid):
-		return newSettingsInvalidErr()
-	case errors.Is(err, domain.ErrNewSaltInvalid):
-		return newSaltInvalidErr()
-	case errors.Is(err, domain.ErrEmailInvalid):
-		return emailInvalidErr()
-	case errors.Is(err, domain.ErrEmailOccupied):
-		return emailNotAllowedErr()
-	case errors.Is(err, domain.ErrEmailNotAllowed):
-		return emailNotAllowedErr()
-	case errors.Is(err, domain.ErrEmailCodeInvalid):
-		return emailCodeInvalidErr()
-	case errors.Is(err, domain.ErrRecoveryCodeEmpty):
-		return tgerr.New(400, "CODE_EMPTY")
-	case errors.Is(err, domain.ErrRecoveryCodeInvalid):
-		return tgerr.New(400, "CODE_INVALID")
-	case errors.Is(err, domain.ErrPasswordRecoveryExpired):
-		return tgerr.New(400, "PASSWORD_RECOVERY_EXPIRED")
-	case errors.Is(err, domain.ErrPasswordRecoveryNA):
-		return passwordRecoveryNAErr()
-	default:
-		return internalErr()
-	}
+        switch {
+        case errors.Is(err, domain.ErrPasswordHashInvalid):
+                return passwordHashInvalidErr()
+        case errors.Is(err, domain.ErrSRPIDInvalid):
+                return srpIDInvalidErr()
+        case errors.Is(err, domain.ErrSRPPasswordChanged):
+                return srpPasswordChangedErr()
+        case errors.Is(err, domain.ErrNewSettingsInvalid):
+                return newSettingsInvalidErr()
+        case errors.Is(err, domain.ErrNewSaltInvalid):
+                return newSaltInvalidErr()
+        case errors.Is(err, domain.ErrEmailInvalid):
+                return emailInvalidErr()
+        case errors.Is(err, domain.ErrEmailOccupied):
+                return emailNotAllowedErr()
+        case errors.Is(err, domain.ErrEmailNotAllowed):
+                return emailNotAllowedErr()
+        case errors.Is(err, domain.ErrEmailCodeInvalid):
+                return emailCodeInvalidErr()
+        case errors.Is(err, domain.ErrRecoveryCodeEmpty):
+                return tgerr.New(400, "CODE_EMPTY")
+        case errors.Is(err, domain.ErrRecoveryCodeInvalid):
+                return tgerr.New(400, "CODE_INVALID")
+        case errors.Is(err, domain.ErrPasswordRecoveryExpired):
+                return tgerr.New(400, "PASSWORD_RECOVERY_EXPIRED")
+        case errors.Is(err, domain.ErrPasswordRecoveryNA):
+                return passwordRecoveryNAErr()
+        default:
+                return internalErr()
+        }
 }
 
 // bindTempAuthKeyErr 映射 PFS temp auth key 绑定错误。
 func bindTempAuthKeyErr(err error) error {
-	switch {
-	case errors.Is(err, auth.ErrExpiresAtInvalid):
-		return tgerr.New(400, "EXPIRES_AT_INVALID")
-	case errors.Is(err, auth.ErrTempAuthKeyEmpty):
-		return tgerr.New(400, "TEMP_AUTH_KEY_EMPTY")
-	case errors.Is(err, auth.ErrEncryptedMessageInvalid):
-		return tgerr.New(400, "ENCRYPTED_MESSAGE_INVALID")
-	case errors.Is(err, auth.ErrTempAuthKeyAlreadyBound):
-		return tgerr.New(400, "TEMP_AUTH_KEY_ALREADY_BOUND")
-	default:
-		return internalErr()
-	}
+        switch {
+        case errors.Is(err, auth.ErrExpiresAtInvalid):
+                return tgerr.New(400, "EXPIRES_AT_INVALID")
+        case errors.Is(err, auth.ErrTempAuthKeyEmpty):
+                return tgerr.New(400, "TEMP_AUTH_KEY_EMPTY")
+        case errors.Is(err, auth.ErrEncryptedMessageInvalid):
+                return tgerr.New(400, "ENCRYPTED_MESSAGE_INVALID")
+        case errors.Is(err, auth.ErrTempAuthKeyAlreadyBound):
+                return tgerr.New(400, "TEMP_AUTH_KEY_ALREADY_BOUND")
+        default:
+                return internalErr()
+        }
 }

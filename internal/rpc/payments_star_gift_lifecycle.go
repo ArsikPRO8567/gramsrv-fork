@@ -794,7 +794,33 @@ func (r *Router) onPaymentsTransferStarGift(ctx context.Context, req *tg.Payment
         return r.starGiftTransferUpdates(ctx, userID, result, false), nil
 }
 
+// onPaymentsGetStarGiftWithdrawalURL 处理 canonical payments.getStarGiftWithdrawalUrl
+// (Layer 232+)：请求携带 account.getTmpPassword 签发的临时密码证明，而不是 SRP。
 func (r *Router) onPaymentsGetStarGiftWithdrawalURL(ctx context.Context, req *tg.PaymentsGetStarGiftWithdrawalURLRequest) (*tg.PaymentsStarGiftWithdrawalURL, error) {
+        if req == nil || r.deps.Gifts == nil || r.deps.Account == nil {
+                return nil, starGiftInvalidErr()
+        }
+        userID, _, err := r.currentUserID(ctx)
+        if err != nil {
+                return nil, internalErr()
+        }
+        if !r.consumeTmpPassword(userID, req.TmpPassword) {
+                return nil, tmpPasswordInvalidErr()
+        }
+        ref, ok, err := r.starGiftRefFromInput(ctx, userID, req.Stargift)
+        if err != nil || !ok || ref.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) {
+                return nil, starGiftInvalidErr()
+        }
+        withdrawal, err := r.deps.Gifts.Withdraw(ctx, domain.StarGiftWithdrawalRequest{UserID: userID, Ref: ref, Date: int(r.clock.Now().Unix())})
+        if err != nil {
+                return nil, starGiftLifecycleErr(err)
+        }
+        return &tg.PaymentsStarGiftWithdrawalURL{URL: withdrawal.URL}, nil
+}
+
+// onPaymentsGetStarGiftWithdrawalURLLegacy 处理历史 payments.getStarGiftWithdrawalUrl
+// (#d06e93a8，Layer ≤231 wire)：仍然携带 SRP 证明，服务器按 SRP 校验。
+func (r *Router) onPaymentsGetStarGiftWithdrawalURLLegacy(ctx context.Context, req *tg.PaymentsGetStarGiftWithdrawalURLLegacyRequest) (*tg.PaymentsStarGiftWithdrawalURL, error) {
         if req == nil || r.deps.Gifts == nil || r.deps.Account == nil {
                 return nil, starGiftInvalidErr()
         }

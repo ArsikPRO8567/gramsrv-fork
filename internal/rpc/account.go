@@ -388,6 +388,9 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
                 return r.onAccountDeletePasskey(ctx, layerRequest.
                         ID)
         })
+        registerRPC[*tg.AccountGetTmpPasswordRequest](d, tlprofile.SemanticMethodAccountGetTmpPassword, func(ctx context.Context, layerRequest *tg.AccountGetTmpPasswordRequest) (any, error) {
+                return r.onAccountGetTmpPassword(ctx, layerRequest)
+        })
         registerRPC[*tg.AccountGetWebAuthorizationsRequest](d, tlprofile.SemanticMethodAccountGetWebAuthorizations, func(ctx context.Context, layerRequest *tg.AccountGetWebAuthorizationsRequest) (any, error) {
                 return r.onAccountGetWebAuthorizations(ctx)
         })
@@ -801,7 +804,7 @@ func (r *Router) onAccountInitPasskeyRegistration(ctx context.Context) (*tg.Acco
 }
 
 // onAccountRegisterPasskey 验证注册 attestation 并持久化凭据。
-func (r *Router) onAccountRegisterPasskey(ctx context.Context, credential tg.InputPasskeyCredentialClass) (*tg.Passkey, error) {
+func (r *Router) onAccountRegisterPasskey(ctx context.Context, credential tg.InputPasskeyCredentialPublicKey) (*tg.Passkey, error) {
         if r.deps.Passkey == nil {
                 return nil, internalErr()
         }
