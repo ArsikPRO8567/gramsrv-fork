@@ -158,7 +158,11 @@ VALUES($1,$2,$3,$4,$5,$6,$7)`, req.PayerUserID, req.CommandKey, locked.ID, req.F
 			// не несёт convert_stars (дамп 183490: prepaid_upgrade=true,
 			// convert_stars отсутствует, can_upgrade=true).
 			GiftID: gift.ID, Stars: gift.Stars, ConvertStars: 0, Title: gift.Title, Sticker: &sticker,
-			FromUserID: req.PayerUserID, To: req.Owner, SavedID: locked.SavedID, Saved: true, CanUpgrade: true,
+			FromUserID: req.PayerUserID, To: req.Owner, SavedID: locked.SavedID,
+			// Раунд 58: saved = фактическое состояние отображения подарка
+			// (не сбрасывается предоплатой улучшения) — клиент рисует кнопку
+			// противоположного действия по этому флагу.
+			Saved: !locked.Unsaved, CanUpgrade: true,
 			PrepaidUpgrade: true, UpgradeSeparate: true, UpgradePriceStars: req.ChargeStars,
 			UpgradeStars: req.ChargeStars, GiftMsgID: locked.MsgID,
 		}, gift)

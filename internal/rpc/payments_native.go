@@ -133,9 +133,12 @@ func (r *Router) paymentsServicerBotID() int64 {
 }
 
 // fiatStarsPaymentForm — форма фиатной покупки звёзд / розыгрыша.
-// Нативный ввод: без URL, с can_save_credentials — клиент показывает
-// собственную форму карты и сохраняет реквизиты в аккаунт.
-// Покупку обслуживает Premium Bot (bot_id = premium bot).
+// Нативный ввод (раунд 57): без URL, can_save_credentials + password_missing
+// плюс native_provider="stripe" и native_params — клиент открывает
+// встроенную форму карты (Номер карты/ММ/ГГ/владелец/CVV/страна/индекс)
+// только при native_provider="stripe"/"smartglocal"; без него форма
+// оставалась без полей ввода (пустой WebView). Покупку обслуживает
+// Premium Bot (bot_id = premium bot).
 func (r *Router) fiatStarsPaymentForm(
 	ctx context.Context,
 	buyerUserID int64,
@@ -181,6 +184,13 @@ func (r *Router) fiatStarsPaymentForm(
 	}
 	out.SetCanSaveCredentials(true)
 	out.SetPasswordMissing(true)
+	// Раунд 57: native_provider="stripe" включает нативную форму ввода карты
+	// в клиентах (isWebView=false). native_params задаёт опциональные поля
+	// формы: страна и индекс (как на продуктивном сервере), имя владельца,
+	// и отключает кнопку Google Pay. Данные карты клиент передаёт в
+	// inputPaymentCredentials.data — разбор parsePaymentCardData ниже.
+	out.SetNativeProvider("stripe")
+	out.SetNativeParams(tg.DataJSON{Data: `{"need_country": true, "need_zip": true, "need_cardholder_name": true, "google_pay_hidden": true}`})
 	return out
 }
 

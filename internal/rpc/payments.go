@@ -105,6 +105,9 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
                 return r.onPaymentsConvertStarGift(ctx, layerRequest.
                         Stargift)
         })
+        registerRPC[*tg.PaymentsDeleteStarGiftRequest](d, tlprofile.SemanticMethodPaymentsDeleteStarGift, func(ctx context.Context, layerRequest *tg.PaymentsDeleteStarGiftRequest) (any, error) {
+                return r.onPaymentsDeleteStarGift(ctx, layerRequest)
+        })
         registerRPC[*tg.PaymentsUpgradeStarGiftRequest](d, tlprofile.SemanticMethodPaymentsUpgradeStarGift, func(ctx context.Context, layerRequest *tg.PaymentsUpgradeStarGiftRequest) (any, error) {
                 return r.onPaymentsUpgradeStarGift(ctx, layerRequest)
         })

@@ -920,6 +920,15 @@ type MessageStarGiftUniqueAction struct {
 	CanResellAt              int             `json:"can_resell_at,omitempty"`
 	DropOriginalDetailsStars int64           `json:"drop_original_details_stars,omitempty"`
 	CanCraftAt               int             `json:"can_craft_at,omitempty"`
+	// Round 58: комментарий покупателя подарка с маркета (inputInvoiceStarGiftResale.
+	// message). Отображается на карточке подарка в чате постоянно, пока подарок
+	// не продадут кому-то без комментария или не передадут: новая карточка
+	// без комментария заменяет старую.
+	Message         string          `json:"message,omitempty"`
+	MessageEntities []MessageEntity `json:"message_entities,omitempty"`
+	// NameHidden — комментарий «только для получателя» (show_name не задан
+	// покупателем): имя покупателя и текст скрываются от остальных зрителей.
+	NameHidden bool `json:"name_hidden,omitempty"`
 }
 
 type MessageStarGiftOfferAction struct {

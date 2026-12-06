@@ -299,26 +299,29 @@ func (r *Router) execServiceAccountTon(ctx context.Context, senderID int64, reci
         if recipient.Type != domain.PeerTypeUser {
                 return fmt.Errorf("ton recipient must be a user or channel")
         }
-        balanceAfter, transactionID, err := r.deps.Gifts.AdminCreditTon(ctx, recipient.ID, nanoton, domain.StarsReasonAdjust, peer, now, "", "")
+        // Раунд 58: transaction_id больше не кодируется в сервисном сообщении
+        // (flags.0 messageActionGiftTon отключён) — идентификатор проводки
+        // остаётся в леджере.
+        balanceAfter, _, err := r.deps.Gifts.AdminCreditTon(ctx, recipient.ID, nanoton, domain.StarsReasonAdjust, peer, now, "", "")
         if err != nil {
                 return err
         }
         if r.deps.Messages != nil {
-                // Раунд 56: messageActionGiftStars с crypto-парой (stars=0) вместо
-                // messageActionGiftTon — заголовок клиента
-                // «[пользователь] отправил(а) Вам подарок стоимостью n TON (~ n $)»
-                // с именем отправителя (для сервиса — «Неизвестный пользователь»).
+                // Раунд 58: формат продуктивного сервера (скриншот с прода кода
+                // Дурова): messageActionGiftTon с USD-эквивалентом в центах и
+                // crypto-парой TON в нанотонах; transaction_id на проводе не
+                // задаётся (flags.0 отключён — заголовок с чисто фиат-ценой).
                 if _, serr := r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                         SenderUserID:    senderID,
                         RecipientUserID: recipient.ID,
                         RandomID:        serviceCommandRandomID(),
                         Date:            now,
                         Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
-                                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftStars,
-                                        GiftStars: &domain.MessageGiftStarsAction{
+                                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftTon,
+                                        GiftTon: &domain.MessageGiftTonAction{
                                                 Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
-                                                Stars: 0, CryptoCurrency: "TON", CryptoAmount: nanoton,
-                                                TransactionID: transactionID, BalanceAfter: balanceAfter,
+                                                CryptoCurrency: "TON", CryptoAmount: nanoton,
+                                                BalanceAfter: balanceAfter,
                                         }}},
                 }); serr != nil {
                         return serr

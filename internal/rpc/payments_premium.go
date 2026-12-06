@@ -69,12 +69,18 @@ func (r *Router) onPaymentsGetPremiumGiftCodeOptions(
 			fiat.SetStoreQuantity(plan.StoreQuantity)
 		}
 		out = append(out, fiat)
-		out = append(out, tg.PremiumGiftCodeOption{
-			Users:    1,
-			Months:   plan.Months,
-			Currency: domain.PremiumCurrencyStars,
-			Amount:   plan.AmountStars,
-		})
+		// Раунд 58: план без звёздной цены не порождает XTR-опцию — нулевой
+		// вариант клиент не распознаёт и показывает мусор в списке розыгрыша
+		// Premium (лишние XTR-«транзакции»). Порядок прежний: сначала
+		// фиатный вариант, затем звёздный.
+		if plan.AmountStars > 0 {
+			out = append(out, tg.PremiumGiftCodeOption{
+				Users:    1,
+				Months:   plan.Months,
+				Currency: domain.PremiumCurrencyStars,
+				Amount:   plan.AmountStars,
+			})
+		}
 	}
 	return out, nil
 }
@@ -143,7 +149,7 @@ func (r *Router) premiumPaymentForm(
 	}
 	users = append(users, domain.OfficialSystemUser())
 	wireInvoice.Test = true
-	return &tg.PaymentsPaymentForm{
+	out := &tg.PaymentsPaymentForm{
 		FormID: form.ID, BotID: botID, Title: invoice.Title,
 		Description: invoice.Description, Invoice: wireInvoice,
 		ProviderID: domain.OfficialSystemUserID,
@@ -151,7 +157,14 @@ func (r *Router) premiumPaymentForm(
 			"form_id": []string{strconv.FormatInt(form.ID, 10)},
 		}),
 		Users: tgUsersForViewer(userID, users),
-	}, nil
+	}
+	// Раунд 57: нативный ввод карты — как в fiatStarsPaymentForm (форма
+	// без полей ввода не позволяла оплатить подписку в валюте).
+	out.SetCanSaveCredentials(true)
+	out.SetPasswordMissing(true)
+	out.SetNativeProvider("stripe")
+	out.SetNativeParams(tg.DataJSON{Data: `{"need_country": true, "need_zip": true, "need_cardholder_name": true, "google_pay_hidden": true}`})
+	return out, nil
 }
 
 func premiumPaymentFormIdempotencyKey(userID, botID int64, input tg.InputInvoiceClass) string {
@@ -242,6 +255,11 @@ func (r *Router) resolvePremiumInvoice(
 			if recipient.ID == userID {
 				return domain.PremiumInvoice{}, tgerr.New(400, "PREMIUM_GIFT_SELF_INVALID")
 			}
+			// Раунд 58: покупка Premium валютой в адрес служебного аккаунта —
+			// USER_GIFT_UNAVAILABLE (как и по звёздному пути), а не USER_ID_INVALID.
+			if domain.IsSystemUserID(recipient.ID) {
+				return domain.PremiumInvoice{}, userGiftUnavailableErr()
+			}
 			return domain.PremiumInvoice{}, userIDInvalidErr()
 		}
 		if restricted, err := r.premiumGiftsRestricted(ctx, recipient.ID); err != nil {
@@ -296,6 +314,12 @@ func (r *Router) resolvePremiumInvoice(
 			recipient.Deleted || domain.IsSystemUserID(recipient.ID) {
 			if recipient.ID == userID {
 				return domain.PremiumInvoice{}, tgerr.New(400, "PREMIUM_GIFT_SELF_INVALID")
+			}
+			// Раунд 58: не-служебный бот/пользователь, купивший подписку за звёзды
+			// для бота/служебного аккаунта, получает ошибку «Операция прервана» —
+			// клиент показывает её как встроенную (текст отображается дословно).
+			if recipient.Bot || domain.IsSystemUserID(recipient.ID) {
+				return domain.PremiumInvoice{}, operationInterruptedErr()
 			}
 			return domain.PremiumInvoice{}, userIDInvalidErr()
 		}
@@ -365,6 +389,11 @@ func (r *Router) resolvePremiumInvoice(
 			}
 			if !found || recipient.ID <= 0 || recipient.ID == userID || recipient.Bot ||
 				recipient.Deleted || domain.IsSystemUserID(recipient.ID) {
+				// Раунд 58: валюта в адрес служебного аккаунта —
+				// USER_GIFT_UNAVAILABLE, а не USER_ID_INVALID.
+				if domain.IsSystemUserID(recipient.ID) {
+					return domain.PremiumInvoice{}, userGiftUnavailableErr()
+				}
 				return domain.PremiumInvoice{}, userIDInvalidErr()
 			}
 			if restricted, err := r.premiumGiftsRestricted(ctx, recipient.ID); err != nil {
@@ -496,3 +525,8 @@ func premiumPaymentErr(err error) error {
 		return internalErr()
 	}
 }
+
+// operationInterruptedErr — текст ошибки, который клиент показывает как
+// встроенный «Операция прервана» (тексты ошибок отображаются клиентом
+// дословно).
+func operationInterruptedErr() error { return tgerr.New(400, "Операция прервана") }

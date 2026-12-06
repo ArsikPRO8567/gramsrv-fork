@@ -240,11 +240,18 @@ func (s *StarGiftLifecycleStore) PurchaseStarGift(ctx context.Context, req domai
 					PeerUserID:      req.To.ID,
 					To:              req.To,
 					NameHidden:      req.HideName,
-					// Свежий подарок ещё не отображается в профиле получателя:
-					// Saved=false — иначе клиент получателя показывает «сейчас
-					// подарок виден в вашем профиле» вместо подсказки об
-					// улучшении до уникального коллекционного.
-					Saved:              false,
+					// Раунд 58: флаг saved на карточке = фактическое состояние
+					// отображения подарка в профиле получателя (privacy
+					// privacyKeyStarGiftsAutoSave решает — unsaved или нет).
+					// Клиент по этому флагу рендерит кнопку противоположного
+					// действия: подарок показан — «Скрыть», скрыт — «Показать».
+					// Жёсткий Saved=false рисовал кнопку «Показать» на подарке,
+					// который уже отображается. Текст подписи карточки обычного
+					// подарка от флага не зависит (подписи официального клиента
+					// строятся из отправителя/получателя), поэтому текст остаётся
+					// стабильным; переключение флага (payments.saveStarGift)
+					// переписывает его в копиях сообщений, как в раунде 48.
+					Saved:              !req.RecipientUnsaved,
 					CanUpgrade:         canUpgrade,
 					PrepaidUpgradeHash: saved.PrepaidUpgradeHash,
 					UpgradePriceStars:  gift.UpgradeStars,

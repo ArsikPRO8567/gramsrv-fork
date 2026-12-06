@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"strings"
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
@@ -471,7 +472,19 @@ func tgMessageActionStarGiftUnique(action *domain.MessageStarGiftUniqueAction, v
 		Upgrade: action.Upgrade, Saved: action.Saved, PrepaidUpgrade: action.PrepaidUpgrade,
 		Transferred: action.Transferred, Refunded: action.Refunded, Assigned: action.Assigned,
 		FromOffer: action.FromOffer, Craft: action.Craft,
-		Gift: tgUniqueStarGiftForViewer(action.Gift, viewerUserID),
+		NameHidden: action.NameHidden,
+		Gift:       tgUniqueStarGiftForViewer(action.Gift, viewerUserID),
+	}
+	// Round 58: комментарий покупателя с маркета — messageActionStarGiftUnique.
+	// message (TextWithEntities) + name_hidden (flags). Публичный комментарий
+	// видят все зрители чата; приватный («только для получателя») уходит с
+	// name_hidden=1, и клиент скрывает его от посторонних.
+	if strings.TrimSpace(action.Message) != "" {
+		msg := tg.TextWithEntities{Text: action.Message}
+		if ents := tgMessageEntities(action.MessageEntities); len(ents) > 0 {
+			msg.Entities = ents
+		}
+		out.SetMessage(msg)
 	}
 	if action.CanExportAt > 0 {
 		out.SetCanExportAt(action.CanExportAt)

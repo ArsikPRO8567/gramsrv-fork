@@ -85,6 +85,10 @@ type StarGiftStore interface {
 	// MarkConverted 幂等地把礼物标记为已转换（convertStarGift），返回该行供调用方据 ConvertStars
 	// 入账；已转换返回 domain.ErrStarGiftAlreadyConverted，不存在返回 domain.ErrStarGiftNotFound。
 	MarkConverted(ctx context.Context, ref domain.SavedStarGiftRef) (domain.SavedStarGift, error)
+	// MarkDeleted 幂等地把礼物标记为已删除（payments.deleteStarGift 的基元路径，
+	// для изолированных адаптеров без lifecycle-координатора）: безвозвратный
+	// терминал 'deleted', звёзды не начисляются.
+	MarkDeleted(ctx context.Context, ref domain.SavedStarGiftRef) (domain.SavedStarGift, error)
 
 	ListCollections(ctx context.Context, owner domain.Peer) ([]domain.StarGiftCollection, error)
 	CreateCollection(ctx context.Context, owner domain.Peer, title string, savedGiftIDs []int64) (domain.StarGiftCollection, error)
@@ -119,6 +123,9 @@ type StarGiftLifecycleStore interface {
 	ValidateStarGiftPurchaseForm(ctx context.Context, req domain.StarGiftPurchaseRequest) error
 	PurchaseStarGift(ctx context.Context, req domain.StarGiftPurchaseRequest) (domain.StarGiftPurchaseResult, error)
 	ConvertStarGift(ctx context.Context, req domain.StarGiftConvertRequest) (domain.StarGiftConvertResult, error)
+	// DeleteStarGift (layer 233) — безвозвратное удаление полученного обычного
+	// подарка: терминал 'deleted' одной транзакцией со снятием с коллекций.
+	DeleteStarGift(ctx context.Context, req domain.StarGiftDeleteRequest) (domain.StarGiftDeleteResult, error)
 	// ToggleStarGiftSaved (раунд 42) — агрегат payments.saveStarGift:
 	// unsaved/pinned_order агрегата и флаг saved во всех сервисных
 	// сообщениях переписываются одной транзакцией.

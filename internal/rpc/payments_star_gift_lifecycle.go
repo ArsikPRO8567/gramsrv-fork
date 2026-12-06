@@ -133,10 +133,15 @@ func (r *Router) sendStarGiftResaleForm(ctx context.Context, userID, formID int6
         if err != nil {
                 return nil, err
         }
+        // Round 58: комментарий покупателя с маркета — inputInvoiceStarGiftResale.
+        // message (layer 233). show_name=flags.2 → публичный комментарий; без флага
+        // комментарий видит только получатель (карточка уходит с name_hidden).
+        comment, commentEntities, commentPublic := resaleCommentFromInvoice(inv)
         result, err := r.deps.Gifts.PurchaseResale(ctx, domain.StarGiftResalePurchaseRequest{BuyerUserID: userID,
                 Slug: gift.Slug, To: to, Amount: amount, FormID: formID,
                 CommandKey: fmt.Sprintf("resale:%d:%d", gift.ID, formID),
                 Date:       int(r.clock.Now().Unix()), RecipientUnsaved: recipientUnsaved,
+                Comment: comment, CommentEntities: commentEntities, CommentPublic: commentPublic,
                 OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx), OriginSessionID: sessionIDOrZero(ctx)})
         if err != nil {
                 return nil, starGiftLifecycleErr(err)
@@ -144,6 +149,20 @@ func (r *Router) sendStarGiftResaleForm(ctx context.Context, userID, formID int6
         r.invalidateStarGiftOwner(gift.Owner)
         r.invalidateStarGiftOwner(to)
         return &tg.PaymentsPaymentResult{Updates: r.starGiftTransferUpdates(ctx, userID, result, amount.Currency == domain.StarGiftCurrencyTON)}, nil
+}
+
+// resaleCommentFromInvoice разбирает комментарий покупки подарка с маркета.
+// Текст ограничивается MaxStarGiftMessageRunes (как 附言 обычного подарка),
+// entity-разметка сохраняется для премиум-эмодзи.
+func resaleCommentFromInvoice(inv *tg.InputInvoiceStarGiftResale) (string, []domain.MessageEntity, bool) {
+	if inv == nil {
+		return "", nil, false
+	}
+	text, ok := inv.GetMessage()
+	if !ok || strings.TrimSpace(text.Text) == "" {
+		return "", nil, false
+	}
+	return clampGiftMessage(text.Text), domainMessageEntitiesForViewer(0, text.Entities), inv.ShowName
 }
 
 func (r *Router) starGiftResaleTarget(ctx context.Context, userID int64, inv *tg.InputInvoiceStarGiftResale) (domain.UniqueStarGift, domain.Peer, domain.StarGiftAmount, error) {

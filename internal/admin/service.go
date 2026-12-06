@@ -283,10 +283,10 @@ type ServiceAccountReader interface {
 type GiftMessageSender interface {
 	// Раунд 55: senderUserID — выбранный служебный аккаунт (777000 по умолчанию):
 	// сообщение приходит в диалоге получателя с этим отправителем.
-	// Раунд 56: выдача TON использует тот же messageActionGiftStars (crypto-пара
-	// как цена «n TON (~ n $)», stars=0) — заголовок клиента с именем отправителя;
-	// messageActionGiftTon больше не отправляется.
+	// Раунд 58: выдача TON вернулась к messageActionGiftTon (формат продуктивного
+	// сервера: заголовок с чисто фиат-ценой и карточка диаманта TON).
 	SendSystemGiftStarsServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftStarsAction, date int) error
+	SendSystemGiftTonServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftTonAction, date int) error
 	SendSystemGiftPremiumServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftPremiumAction, date int) error
 }
 
@@ -2104,18 +2104,17 @@ func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (Comm
 			details["updated_balance"] = balance
 			details["transaction_id"] = transactionID
 			if s.giftMessages != nil {
-				// Раунды 55–56: цены продуктивного сервера — USD-эквивалент в центах
-				// вычисляется из нанотонов (dump: 0.6268 TON → 187); transaction_id
-				// привязывает сообщение к истории транзакций (кнопка «Просмотр»
-				// открывает транзакцию). Раунд 56: messageActionGiftStars с crypto-парой
-				// вместо messageActionGiftTon — заголовок клиента
-				// «[пользователь] отправил(а) Вам подарок стоимостью n TON (~ n $)»
-				// с именем отправителя (для сервиса — «Неизвестный пользователь»).
-				gerr := s.giftMessages.SendSystemGiftStarsServiceMessage(ctx, senderID, req.UserID, req.CommandID,
-					domain.MessageGiftStarsAction{
+				// Раунд 58: формат продуктивного сервера (скриншот с прода кода
+				// Дурова): messageActionGiftTon с USD-эквивалентом в центах
+				// (вычисляется из нанотонов) и crypto-парой TON в нанотонах.
+				// transaction_id на проводе не задаётся (flags.0 отключён —
+				// заголовок с чисто фиат-ценой, как на проде); BalanceAfter
+				// привязывает к сообщению non-PTS updateStarsBalance в нанотонах.
+				gerr := s.giftMessages.SendSystemGiftTonServiceMessage(ctx, senderID, req.UserID, req.CommandID,
+					domain.MessageGiftTonAction{
 						Currency: "USD", Amount: domain.GiftTonUsdCents(req.Amount),
-						Stars: 0, CryptoCurrency: "TON", CryptoAmount: req.Amount,
-						TransactionID: transactionID, BalanceAfter: balance,
+						CryptoCurrency: "TON", CryptoAmount: req.Amount,
+						BalanceAfter: balance,
 					}, now)
 				if gerr != nil {
 					details["gift_message_error"] = gerr.Error()
@@ -2157,19 +2156,16 @@ func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (Comm
 }
 
 // channelGrantAction — payload сервисного сообщения канала о зачислении
-// (раунды 54–56). Цены продуктивного сервера: USD в центах + TON в нанотонах,
-// звёзды — в поле stars; transaction_id связывает сообщение с транзакцией
-// канального леджера (в in-chat сообщении он не кодируется — у канала нет
-// кнопки «Просмотр», но поле заполняется для единообразия проекции).
-// Раунд 56: TON-зачисление тоже проецируется в messageActionGiftStars
-// с crypto-парой (stars=0) — единый формат продуктивного сервера для обеих
-// валют; messageActionGiftTon больше не используется.
+// (раунды 54–58). Цены продуктивного сервера: USD в центах + TON в нанотонах,
+// звёзды — в поле stars.
+// Раунд 58: TON-зачисление снова messageActionGiftTon — единый формат
+// продуктивного сервера с личными выдачами; transaction_id не кодируется
+// на проводе (в in-chat сообщении нет кнопки «Просмотр»).
 func channelGrantAction(currency domain.AdminGrantCurrency, amount int64, transactionID string) domain.ChannelMessageAction {
 	if currency == domain.AdminGrantCurrencyTon {
-		return domain.ChannelMessageAction{Type: domain.ChannelActionGiftStars, GiftStars: &domain.MessageGiftStarsAction{
+		return domain.ChannelMessageAction{Type: domain.ChannelActionGiftTon, GiftTon: &domain.MessageGiftTonAction{
 			Currency: "USD", Amount: domain.GiftTonUsdCents(amount),
-			Stars: 0, CryptoCurrency: "TON", CryptoAmount: amount,
-			TransactionID: transactionID}}
+			CryptoCurrency: "TON", CryptoAmount: amount}}
 	}
 	crypto := domain.GiftStarsCryptoAmount(amount)
 	return domain.ChannelMessageAction{Type: domain.ChannelActionGiftStars, GiftStars: &domain.MessageGiftStarsAction{

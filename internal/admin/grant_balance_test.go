@@ -50,6 +50,7 @@ func (f *fakeBalanceGrants) AdminCreditChannelTon(_ context.Context, channelID, 
 
 type fakeGiftMessages struct {
 	starsMessages   []domain.MessageGiftStarsAction
+	tonMessages     []domain.MessageGiftTonAction
 	premiumMessages []domain.MessageGiftPremiumAction
 	lastKeys        []string
 	lastSender      int64
@@ -63,6 +64,15 @@ func (f *fakeGiftMessages) SendSystemGiftStarsServiceMessage(_ context.Context, 
 }
 
 // Round 56: premium grant receipt message (messageActionGiftPremium).
+// Раунд 58: выдача TON уходит через messageActionGiftTon (формат
+// продуктивного сервера) — фейк фиксирует вызов.
+func (f *fakeGiftMessages) SendSystemGiftTonServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftTonAction, _ int) error {
+	f.lastSender = senderUserID
+	f.tonMessages = append(f.tonMessages, action)
+	f.lastKeys = append(f.lastKeys, grantKey)
+	return nil
+}
+
 func (f *fakeGiftMessages) SendSystemGiftPremiumServiceMessage(_ context.Context, senderUserID, _ int64, grantKey string, action domain.MessageGiftPremiumAction, _ int) error {
 	f.lastSender = senderUserID
 	f.premiumMessages = append(f.premiumMessages, action)
@@ -116,22 +126,21 @@ func TestGrantBalanceTonUserWithServiceMessage(t *testing.T) {
 	if grants.lastDescription != "manual top-up" || grants.lastTitle != "" {
 		t.Fatalf("description=%q title=%q, want comment-only projection", grants.lastDescription, grants.lastTitle)
 	}
-	// Раунд 56: выдача TON уходит как messageActionGiftStars с crypto-парой
-	// (stars=0) — заголовок клиента «[пользователь] отправил(а) Вам подарок
-	// стоимостью n TON (~ n $)» с именем отправителя.
-	if len(gifts.starsMessages) != 1 {
-		t.Fatalf("ton service messages = %d, want 1", len(gifts.starsMessages))
+	// Раунд 58: выдача TON уходит как messageActionGiftTon (формат
+	// продуктивного сервера: заголовок с чисто фиат-ценой, карточка
+	// диаманта TON); transaction_id на проводе не задаётся (flags.0).
+	if len(gifts.tonMessages) != 1 {
+		t.Fatalf("ton service messages = %d, want 1", len(gifts.tonMessages))
 	}
-	msg := gifts.starsMessages[0]
+	msg := gifts.tonMessages[0]
 	if msg.CryptoCurrency != "TON" || msg.CryptoAmount != 1_500_000_000 || msg.Currency != "USD" || msg.Amount <= 0 {
 		t.Fatalf("ton action = %+v, want crypto TON + usd equivalent", msg)
 	}
-	if msg.Stars != 0 {
-		t.Fatalf("ton action stars = %d, want 0 (no stars granted)", msg.Stars)
+	if msg.TransactionID != "" {
+		t.Fatalf("ton transaction_id = %q, want empty (not wired)", msg.TransactionID)
 	}
-	// Раунд 55: привязка к транзакции леджера (transaction_id).
-	if msg.TransactionID != "ton_generated_id" {
-		t.Fatalf("ton transaction_id = %q, want ledger row id", msg.TransactionID)
+	if msg.BalanceAfter <= 0 {
+		t.Fatalf("ton balance_after = %d, want post-grant balance", msg.BalanceAfter)
 	}
 	if len(gifts.lastKeys) != 1 || gifts.lastKeys[0] != "ton-1" {
 		t.Fatalf("grant keys = %v, want command id", gifts.lastKeys)

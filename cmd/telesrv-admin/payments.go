@@ -100,8 +100,9 @@ type starsOptionAPIRequest struct {
 		Users        int   `json:"users"`
 		PerUserStars int64 `json:"per_user_stars"`
 	} `json:"winners"`
-	Enabled   bool `json:"enabled"`
-	SortOrder int  `json:"sort_order"`
+	Enabled         bool  `json:"enabled"`
+	SortOrder       int   `json:"sort_order"`
+	ExpectedVersion int64 `json:"expected_version"`
 }
 
 func (s *server) handleUpsertStarsOptionAPI(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +115,7 @@ func (s *server) handleUpsertStarsOptionAPI(w http.ResponseWriter, r *http.Reque
 		Kind:        body.Kind, Stars: body.Stars, Currency: body.Currency,
 		Amount: body.Amount, YearlyBoosts: body.YearlyBoosts,
 		Enabled: body.Enabled, SortOrder: body.SortOrder,
+		ExpectedVersion: body.ExpectedVersion,
 	}
 	for _, winner := range body.Winners {
 		req.Winners = append(req.Winners, domainStarsWinner(winner.Users, winner.PerUserStars))

@@ -1507,6 +1507,71 @@ func (r *Router) onPaymentsSaveStarGift(ctx context.Context, req *tg.PaymentsSav
 // onPaymentsConvertStarGift atomically destroys the regular gift and credits
 // the owner-scoped internal Stars ledger. Channel proceeds never leak to the
 // acting administrator's personal balance.
+// onPaymentsDeleteStarGift permanently deletes one received regular (unlimited)
+// gift — payments.deleteStarGift#3cdaf8aa, layer 233 (Owpengram 13.2.1). The
+// terminal 'deleted' state removes the gift from every gift list and profile;
+// the bound service message is revoked for the owner chat so the card
+// disappears there too. No Stars are credited.
+func (r *Router) onPaymentsDeleteStarGift(ctx context.Context, req *tg.PaymentsDeleteStarGiftRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if r.deps.Gifts == nil {
+		return false, notImplementedErr()
+	}
+	dref, ok, err := r.starGiftRefFromInput(ctx, userID, req.Stargift)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, starGiftInvalidErr()
+	}
+	if err := r.ensureCanManageStarGiftOwner(ctx, userID, dref.Owner); err != nil {
+		return false, err
+	}
+	result, err := r.deps.Gifts.DeleteAggregate(ctx, domain.StarGiftDeleteRequest{
+		ActorUserID: userID,
+		Ref:         dref,
+		Date:        int(r.clock.Now().Unix()),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrStarGiftNotFound),
+			errors.Is(err, domain.ErrStarGiftAlreadyConverted),
+			errors.Is(err, domain.ErrStarGiftAlreadyUpgraded),
+			errors.Is(err, domain.ErrStarGiftOwnerInvalid),
+			errors.Is(err, domain.ErrStarGiftUnavailable):
+			return false, starGiftInvalidErr()
+		default:
+			return false, internalErr()
+		}
+	}
+	// The owner-scoped service message about this gift is deleted for both
+	// dialog copies (revoke), matching the permanent-deletion semantics.
+	if r.deps.Messages != nil && result.Saved.Owner.Type == domain.PeerTypeUser && result.Saved.MsgID > 0 {
+		ownerID := result.Saved.Owner.ID
+		sessionID, _ := SessionIDFrom(ctx)
+		if _, delErr := r.deps.Messages.DeleteMessages(ctx, ownerID, domain.DeleteMessagesRequest{
+			OwnerUserID:     ownerID,
+			IDs:             []int{result.Saved.MsgID},
+			Revoke:          true,
+			Date:            int(r.clock.Now().Unix()),
+			OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
+			OriginSessionID: sessionID,
+		}); delErr != nil {
+			r.log.Warn("delete star gift service message failed",
+				zap.Int64("user_id", ownerID), zap.Int("msg_id", result.Saved.MsgID), zap.Error(delErr))
+		}
+	}
+	// Удаление меняет состав показанных подарков → 失效 owner full 投影。
+	r.invalidateStarGiftOwnerProjection(result.Saved.Owner)
+	return true, nil
+}
+
 func (r *Router) onPaymentsConvertStarGift(ctx context.Context, ref tg.InputSavedStarGiftClass) (bool, error) {
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {

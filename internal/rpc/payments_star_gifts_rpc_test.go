@@ -2625,3 +2625,67 @@ func TestHiddenUniqueGiftSlugHidesOwnerProfile(t *testing.T) {
 		t.Fatalf("hidden gift chats = %+v, want empty", response.Chats)
 	}
 }
+
+func TestPaymentsDeleteStarGiftRemovesGiftAndMessage(t *testing.T) {
+	r, sender, recipient, gift := starGiftTestRouter(t)
+	ctx := context.Background()
+	senderCtx := WithUserID(ctx, sender.ID)
+	recipientCtx := WithUserID(ctx, recipient.ID)
+
+	inv := &tg.InputInvoiceStarGift{
+		HideName: true,
+		Peer:     &tg.InputPeerUser{UserID: recipient.ID, AccessHash: recipient.AccessHash},
+		GiftID:   gift.ID,
+	}
+	formRes, err := r.onPaymentsGetPaymentForm(senderCtx, &tg.PaymentsGetPaymentFormRequest{Invoice: inv})
+	if err != nil {
+		t.Fatalf("getPaymentForm: %v", err)
+	}
+	form := formRes.(*tg.PaymentsPaymentFormStarGift)
+	if _, err := r.onPaymentsSendStarsForm(senderCtx, &tg.PaymentsSendStarsFormRequest{FormID: form.FormID, Invoice: inv}); err != nil {
+		t.Fatalf("sendStarsForm: %v", err)
+	}
+
+	savedRes, err := r.onPaymentsGetSavedStarGifts(recipientCtx, &tg.PaymentsGetSavedStarGiftsRequest{Peer: &tg.InputPeerSelf{}})
+	if err != nil || savedRes.Count != 1 || len(savedRes.Gifts) != 1 {
+		t.Fatalf("saved gifts = count %d len %d err %v, want 1/1", savedRes.Count, len(savedRes.Gifts), err)
+	}
+	msgID, ok := savedRes.Gifts[0].GetMsgID()
+	if !ok || msgID <= 0 {
+		t.Fatalf("saved gift msg_id = %d ok %v", msgID, ok)
+	}
+
+	if _, err := r.onUsersGetFullUser(recipientCtx, &tg.InputUser{UserID: recipient.ID, AccessHash: recipient.AccessHash}); err != nil {
+		t.Fatalf("getFullUser: %v", err)
+	}
+
+	// deleteStarGift — permanent removal (no Stars credited).
+	balanceBeforeDelete, _ := r.deps.Stars.GetBalance(ctx, recipient.ID)
+	if ok, err := r.onPaymentsDeleteStarGift(recipientCtx, &tg.PaymentsDeleteStarGiftRequest{
+		Stargift: &tg.InputSavedStarGiftUser{MsgID: msgID},
+	}); err != nil || !ok {
+		t.Fatalf("deleteStarGift = %v err %v", ok, err)
+	}
+
+	afterRes, err := r.onPaymentsGetSavedStarGifts(recipientCtx, &tg.PaymentsGetSavedStarGiftsRequest{Peer: &tg.InputPeerSelf{}})
+	if err != nil {
+		t.Fatalf("getSavedStarGifts after delete: %v", err)
+	}
+	if afterRes.Count != 0 || len(afterRes.Gifts) != 0 {
+		t.Fatalf("saved gifts after delete = count %d len %d, want 0/0", afterRes.Count, len(afterRes.Gifts))
+	}
+
+	// No Stars credited by the delete: the balance must equal the pre-delete value.
+	afterDeleteBalance, _ := r.deps.Stars.GetBalance(ctx, recipient.ID)
+	if afterDeleteBalance.Balance != balanceBeforeDelete.Balance {
+		t.Fatalf("recipient balance changed by delete: %d -> %d, want unchanged",
+			balanceBeforeDelete.Balance, afterDeleteBalance.Balance)
+	}
+
+	// Repeat delete is rejected.
+	if _, err := r.onPaymentsDeleteStarGift(recipientCtx, &tg.PaymentsDeleteStarGiftRequest{
+		Stargift: &tg.InputSavedStarGiftUser{MsgID: msgID},
+	}); err == nil {
+		t.Fatalf("repeat deleteStarGift should error")
+	}
+}

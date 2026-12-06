@@ -136,10 +136,11 @@ func TestRound49ChannelStarsRevenueGraph(t *testing.T) {
 	if sum != 300 {
 		t.Fatalf("channel stars graph total = %v, want 300", sum)
 	}
-	// Раунд 54: имя линии — "Revenue" (тултип клиента собирает «Revenue in
-	// Stars» через ChartInXTR, поэтому "Stars" давало дубль).
-	if series != "Revenue" {
-		t.Fatalf("channel stars graph series = %q, want Revenue", series)
+	// Раунд 58: имя линии — "Поступление" (тултип клиента собирает
+	// «Поступление в звёздах» / «Поступление in TON»; слово Revenue в
+	// интерфейсе недопустимо — отчёт раунда 58).
+	if series != "Поступление" {
+		t.Fatalf("channel stars graph series = %q, want Поступление", series)
 	}
 
 	revenueReq := &tg.PaymentsGetStarsRevenueStatsRequest{Peer: peer}
@@ -152,8 +153,8 @@ func TestRound49ChannelStarsRevenueGraph(t *testing.T) {
 	if sum != 1500 {
 		t.Fatalf("channel ton graph total = %v, want 1500", sum)
 	}
-	if series != "Revenue" {
-		t.Fatalf("channel ton graph series = %q, want Revenue", series)
+	if series != "Поступление" {
+		t.Fatalf("channel ton graph series = %q, want Поступление", series)
 	}
 	if current, ok := tonRevenue.Status.CurrentBalance.(*tg.StarsTonAmount); !ok || current.Amount != 1500 {
 		t.Fatalf("channel ton revenue current = %+v, want StarsTonAmount 1500", tonRevenue.Status.CurrentBalance)
@@ -212,8 +213,8 @@ func TestRound49PersonalTonRevenueGraph(t *testing.T) {
 	if sum != 4200 {
 		t.Fatalf("personal ton graph total = %v, want 4200", sum)
 	}
-	if series != "Revenue" {
-		t.Fatalf("personal ton graph series = %q, want Revenue", series)
+	if series != "Поступление" {
+		t.Fatalf("personal ton graph series = %q, want Поступление", series)
 	}
 	if current, ok := revenue.Status.CurrentBalance.(*tg.StarsTonAmount); !ok || current.Amount != 4200 {
 		t.Fatalf("personal ton current = %+v, want StarsTonAmount 4200", revenue.Status.CurrentBalance)

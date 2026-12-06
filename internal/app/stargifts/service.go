@@ -941,6 +941,24 @@ func (s *Service) DropOriginalDetails(ctx context.Context, req domain.StarGiftDr
 	return s.lifecycle.DropStarGiftOriginalDetails(ctx, req)
 }
 
+// DeleteAggregate permanently deletes one received regular gift through the
+// lifecycle coordinator (payments.deleteStarGift, layer 233). Isolated memory
+// adapters without the lifecycle coordinator fall back to the split MarkDeleted
+// primitive.
+func (s *Service) DeleteAggregate(ctx context.Context, req domain.StarGiftDeleteRequest) (domain.StarGiftDeleteResult, error) {
+	if s == nil || s.store == nil {
+		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftUnavailable
+	}
+	if s.lifecycle == nil {
+		deleted, err := s.store.MarkDeleted(ctx, req.Ref)
+		if err != nil {
+			return domain.StarGiftDeleteResult{}, err
+		}
+		return domain.StarGiftDeleteResult{Saved: deleted}, nil
+	}
+	return s.lifecycle.DeleteStarGift(ctx, req)
+}
+
 func (s *Service) SetNotifications(ctx context.Context, userID, channelID int64, enabled bool) error {
 	if s == nil || s.lifecycle == nil {
 		return domain.ErrStarGiftUnavailable

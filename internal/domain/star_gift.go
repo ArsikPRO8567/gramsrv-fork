@@ -173,6 +173,10 @@ const (
 	StarGiftLifecycleConverted StarGiftLifecycleStatus = "converted"
 	StarGiftLifecycleBurned    StarGiftLifecycleStatus = "burned"
 	StarGiftLifecycleExported  StarGiftLifecycleStatus = "exported"
+	// StarGiftLifecycleDeleted — безвозвратное удаление полученного обычного
+	// подарка (payments.deleteStarGift, layer 233): уходит из всех списков
+	// и профиля, звёзды не начисляются.
+	StarGiftLifecycleDeleted StarGiftLifecycleStatus = "deleted"
 )
 
 func (s StarGiftLifecycleStatus) Live() bool {
@@ -659,6 +663,21 @@ type StarGiftConvertResult struct {
 	OwnerBalance int64
 }
 
+// StarGiftDeleteRequest identifies one owner-scoped permanent gift deletion
+// (payments.deleteStarGift, layer 233). Only received regular (unlimited,
+// non-upgraded, not-yet-converted) gifts may be deleted; no Stars are credited
+// and no notification is produced.
+type StarGiftDeleteRequest struct {
+	ActorUserID int64
+	Ref         SavedStarGiftRef
+	Date        int
+}
+
+// StarGiftDeleteResult exposes the committed terminal state of the deleted gift.
+type StarGiftDeleteResult struct {
+	Saved SavedStarGift
+}
+
 // StarGiftSavedToggleRequest — одна операция payments.saveStarGift (кнопки
 // «показать/скрыть подарок в профиле» в сервисном сообщении и профиле).
 // Unsaved=true скрывает подарок. Агрегат синхронно переписывает флаг saved
@@ -836,6 +855,13 @@ type StarGiftResalePurchaseRequest struct {
 	RecipientUnsaved bool
 	OriginAuthKeyID  [8]byte
 	OriginSessionID  int64
+	// Round 58: комментарий покупателя при покупке с маркета
+	// (inputInvoiceStarGiftResale.message) и его видимость. CommentPublic=true
+	// соответствует show_name=flags.2: комментарий публичный; false — комментарий
+	// видит только получатель (карточка уходит с name_hidden).
+	Comment         string
+	CommentEntities []MessageEntity
+	CommentPublic   bool
 }
 
 type StarGiftOfferRequest struct {
@@ -1825,4 +1851,20 @@ func DecodeStarGiftCursor(s string) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// ApplyResaleComment переносит комментарий покупателя с маркета (раунд 58) на
+// карточку подарка получателя/покупателя. Публичный комментарий (show_name)
+// уходит с NameHidden=false — его видят все зрители чата; приватный — с
+// NameHidden=true. Карточка продавца и админ-лог комментарий не получают:
+// вызывать функцию нужно только для копий получателя/покупателя.
+func ApplyResaleComment(action *MessageStarGiftUniqueAction, req StarGiftResalePurchaseRequest) {
+	if action == nil || strings.TrimSpace(req.Comment) == "" {
+		return
+	}
+	action.Message = req.Comment
+	if len(req.CommentEntities) > 0 {
+		action.MessageEntities = append([]MessageEntity(nil), req.CommentEntities...)
+	}
+	action.NameHidden = !req.CommentPublic
 }

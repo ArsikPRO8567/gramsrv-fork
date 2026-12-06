@@ -99,6 +99,63 @@ func NewStarGiftLifecycleStore(db sqlcgen.DBTX, messages *MessageStore, tonStart
 // state, collection membership, owner-scoped Stars balance and transaction log.
 // A channel conversion credits the channel ledger, never ActorUserID's personal
 // balance. No external payment or blockchain system participates.
+// DeleteStarGift (payments.deleteStarGift#3cdaf8aa, layer 233) — безвозвратное
+// удаление полученного обычного подарка: терминальный 'deleted' убирает его из
+// всех списков и профиля; привязанное сервисное сообщение отзывается на
+// стороне rpc. Звёзды не начисляются. Гифт с предоплатой улучшения удалять
+// нельзя — теряется купленный entitlement (контракт конвертации).
+func (s *StarGiftLifecycleStore) DeleteStarGift(ctx context.Context, req domain.StarGiftDeleteRequest) (domain.StarGiftDeleteResult, error) {
+	if s == nil || s.db == nil || req.ActorUserID <= 0 || !req.Ref.Valid() {
+		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftNotFound
+	}
+	if req.Ref.Owner.Type == domain.PeerTypeUser && req.Ref.Owner.ID != req.ActorUserID {
+		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftOwnerInvalid
+	}
+	if !validLifecyclePeer(req.Ref.Owner) {
+		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftOwnerInvalid
+	}
+
+	var result domain.StarGiftDeleteResult
+	err := withTx(ctx, s.db, "delete star gift aggregate", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, starGiftCollectionLockKey(req.Ref.Owner)); err != nil {
+			return fmt.Errorf("lock star gift owner collections: %w", err)
+		}
+		saved, err := lockSavedStarGiftForUpgrade(ctx, tx, req.Ref)
+		if err != nil {
+			return err
+		}
+		if saved.Converted || saved.LifecycleStatus == domain.StarGiftLifecycleConverted {
+			return domain.ErrStarGiftAlreadyConverted
+		}
+		if !saved.LifecycleStatus.Live() || saved.UniqueGiftID != 0 {
+			return domain.ErrStarGiftAlreadyUpgraded
+		}
+		if saved.PrepaidUpgradeStars > 0 {
+			return domain.ErrStarGiftUnavailable
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts
+			SET converted=true,lifecycle_status='deleted',unsaved=true,pinned_order=0
+			WHERE id=$1`, saved.ID); err != nil {
+			return fmt.Errorf("mark star gift deleted: %w", err)
+		}
+		if err := removeSavedGiftFromCollections(ctx, tx, saved.Owner, saved.ID); err != nil {
+			return err
+		}
+		saved.Converted = true
+		saved.LifecycleStatus = domain.StarGiftLifecycleDeleted
+		saved.Unsaved = true
+		saved.PinnedOrder = 0
+		saved.CollectionIDs = nil
+		result = domain.StarGiftDeleteResult{Saved: saved}
+		return nil
+	})
+	if err != nil {
+		return domain.StarGiftDeleteResult{}, err
+	}
+	return result, nil
+}
+
 func (s *StarGiftLifecycleStore) ConvertStarGift(ctx context.Context, req domain.StarGiftConvertRequest) (domain.StarGiftConvertResult, error) {
 	if s == nil || s.db == nil || req.ActorUserID <= 0 || !req.Ref.Valid() || req.Date <= 0 {
 		return domain.StarGiftConvertResult{}, domain.ErrStarGiftNotFound
@@ -1318,6 +1375,7 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 			}
 			result.Saved, result.Unique, result.Balance = saved, gift, balance
 			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(gift, messageSenderID, domain.Peer{}, req.To, saved, req.To.Type == domain.PeerTypeUser && req.RecipientUnsaved)
+			domain.ApplyResaleComment(send.Media.ServiceAction.StarGiftUnique, req)
 			resaleAmount := req.Amount
 			send.Media.ServiceAction.StarGiftUnique.ResaleAmount = &resaleAmount
 			resaleAmountField = resaleAmount
@@ -1539,6 +1597,7 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 		// механизм, что и у прямого переноса подарка на канал (раунд 23).
 		notification := *action.StarGiftUnique
 		notification.Transferred = false
+		domain.ApplyResaleComment(&notification, req)
 		if err := enqueueChannelStarGiftUniqueNotifications(ctx, tx, result.Saved.ID, req.To.ID, req.Date,
 			channelStarGiftNotificationKindUnique, &notification, 0); err != nil {
 			return err
@@ -3266,8 +3325,17 @@ WHERE user_id=$1 AND balance_nanoton>=$2 RETURNING balance_nanoton`, req.UserID,
 			return err
 		}
 		// Выигрыш зачисляется от имени 777000 той же транзакцией.
+		// Раунд 57 (исправление раунда 55): раньше выплатой была ТОЛЬКО строка
+		// леджера — баланс ton_balances не увеличивался, поэтому ставка
+		// списывалась, а выигрыш не попадал на баланс «транзакция создана,
+		// но средства не зачислены». Кредит теперь применяет и проводку,
+		// и UPDATE баланса.
 		creditID := ""
 		if req.PayoutNanoton > 0 {
+			if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
+WHERE user_id=$1 RETURNING balance_nanoton`, req.UserID, req.PayoutNanoton).Scan(&balanceAfter); err != nil {
+				return err
+			}
 			id, err := insertAdminLedgerTxnText(ctx, tx, req.UserID, req.PayoutNanoton, req.Reason, debitPeer, req.Date, req.Title, "")
 			if err != nil {
 				return err

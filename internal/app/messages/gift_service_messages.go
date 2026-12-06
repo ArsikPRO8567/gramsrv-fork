@@ -66,6 +66,41 @@ func (s *Service) SendSystemGiftStarsServiceMessage(ctx context.Context, senderU
 	return err
 }
 
+// SendSystemGiftTonServiceMessage отправляет получателю userID сервисное
+// сообщение messageActionGiftTon#a8a3c699 от senderUserID (админ-выдача TON).
+//
+// Раунд 58 — возврат к формату продуктивного сервера (скриншот с прода кода
+// Дурова): клиент рисует заголовок ActionGiftTonInbound с чисто фиат-ценой
+// (currency/amount) — «Неизвестный пользователь отправил Вам подарок
+// стоимостью $2.83» — и карточку диаманта TON с суммой в нанотонах
+// (crypto-пара). transaction_id на проводе НЕ задаётся (flags.0 отключён):
+// с ним клиент печатает «N.NN TON (~ $X)» — это и есть неверный вид
+// раундов 55/56. BalanceAfter кодируется как и для GiftStars — привязывает
+// non-PTS updateStarsBalance (StarsTonAmount) к сообщению.
+func (s *Service) SendSystemGiftTonServiceMessage(ctx context.Context, senderUserID, recipientUserID int64,
+	grantKey string, action domain.MessageGiftTonAction, date int) error {
+	if s == nil || s.messages == nil {
+		return domain.ErrMessageEmpty
+	}
+	if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 ||
+		action.CryptoCurrency == "" || action.CryptoAmount <= 0 {
+		return domain.ErrMessageEmpty
+	}
+	media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+		ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftTon, GiftTon: &action}}
+	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-ton:%s:%d:%d:%d:%d",
+		grantKey, senderUserID, recipientUserID, action.Amount, date)))
+	_, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
+		SenderUserID:           senderUserID,
+		RecipientUserID:        recipientUserID,
+		RandomID:               systemGiftRandomID("ton", grantKey, senderUserID, recipientUserID),
+		Date:                   date,
+		IdempotencyFingerprint: fingerprint[:],
+		Media:                  media,
+	})
+	return err
+}
+
 // SendSystemGiftPremiumServiceMessage — сервисное сообщение о выдаче
 // Premium-подписки (messageActionGiftPremium#48e91302): заголовок клиента —
 // ActionGiftInbound («[пользователь] отправил(а) Вам подарок стоимостью
