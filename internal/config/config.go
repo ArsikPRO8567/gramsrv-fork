@@ -111,6 +111,9 @@ type Config struct {
         PublicAppLinkBase string
         // PublicWebBaseURL 是公开 username 页面“Open in Web”按钮指向的 Web 客户端根 URL。
         PublicWebBaseURL string
+        // PaymentTokenizeURL (раунд 59) — публичный HTTPS-корень клиентской
+        // токенизации карт; пусто → PublicBaseURL. См. internal/rpc Config.
+        PaymentTokenizeURL string
         // PublicAppName 是公开落地页展示的产品名，不参与协议路由。
         PublicAppName string
         // PublicLinkWebAddr 是公开链接落地页监听地址；为空关闭。
@@ -696,6 +699,13 @@ func Load() (Config, error) {
         if err != nil {
                 return Config{}, fmt.Errorf("TELESRV_PUBLIC_WEB_BASE_URL: %w", err)
         }
+        paymentTokenizeURL := ""
+        if raw := strings.TrimSpace(envAllowEmptyOr("TELESRV_PAYMENT_TOKENIZE_URL", "")); raw != "" {
+                paymentTokenizeURL, err = links.ValidateBaseURL(raw)
+                if err != nil {
+                        return Config{}, fmt.Errorf("TELESRV_PAYMENT_TOKENIZE_URL: %w", err)
+                }
+        }
         publicAppName, err := links.ValidateAppName(envOr("TELESRV_PUBLIC_APP_NAME", brandConfig.ProductName))
         if err != nil {
                 return Config{}, fmt.Errorf("TELESRV_PUBLIC_APP_NAME: %w", err)
@@ -774,6 +784,7 @@ func Load() (Config, error) {
                 PublicAppScheme:                      publicAppScheme,
                 PublicAppLinkBase:                    publicAppLinkBase,
                 PublicWebBaseURL:                     publicWebBaseURL,
+                PaymentTokenizeURL:                   paymentTokenizeURL,
                 PublicAppName:                        publicAppName,
                 PublicLinkWebAddr:                    envAllowEmptyOr("TELESRV_PUBLIC_LINK_WEB_ADDR", ""),
                 TelegramLoginEnabled:                 envBoolOr("TELESRV_TELEGRAM_LOGIN_ENABLE", false),

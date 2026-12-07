@@ -175,6 +175,11 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
+	// Раунд 59: клиентская токенизация карт для нативной формы оплаты
+	// (paymentForm.native_provider="smartglocal" + native_params.tokenize_url).
+	// Путь обязан оканчиваться на .smart-glocal.com/cds/v1/tokenize/card —
+	// так его проверяет клиент Telegram Android.
+	mux.HandleFunc("POST /x.smart-glocal.com/cds/v1/tokenize/card", h.paymentCardTokenize)
 	mux.HandleFunc("GET /_public/avatar/{username}/{photoID}", h.publicAvatar)
 	mux.HandleFunc("GET /addstickers/{shortName}", h.addStickers)
 	mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)

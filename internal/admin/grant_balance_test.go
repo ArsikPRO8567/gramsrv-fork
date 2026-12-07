@@ -126,9 +126,10 @@ func TestGrantBalanceTonUserWithServiceMessage(t *testing.T) {
 	if grants.lastDescription != "manual top-up" || grants.lastTitle != "" {
 		t.Fatalf("description=%q title=%q, want comment-only projection", grants.lastDescription, grants.lastTitle)
 	}
-	// Раунд 58: выдача TON уходит как messageActionGiftTon (формат
-	// продуктивного сервера: заголовок с чисто фиат-ценой, карточка
-	// диаманта TON); transaction_id на проводе не задаётся (flags.0).
+	// Раунды 58/59: выдача TON уходит как messageActionGiftTon (формат
+	// продуктивного сервера: заголовок с чисто фиат-ценой, карточка диаманта
+	// TON); раунд 59 вернул transaction_id в payload — на проводе flags.0
+	// проектируется только во вью получателя (!msg.Out).
 	if len(gifts.tonMessages) != 1 {
 		t.Fatalf("ton service messages = %d, want 1", len(gifts.tonMessages))
 	}
@@ -136,8 +137,8 @@ func TestGrantBalanceTonUserWithServiceMessage(t *testing.T) {
 	if msg.CryptoCurrency != "TON" || msg.CryptoAmount != 1_500_000_000 || msg.Currency != "USD" || msg.Amount <= 0 {
 		t.Fatalf("ton action = %+v, want crypto TON + usd equivalent", msg)
 	}
-	if msg.TransactionID != "" {
-		t.Fatalf("ton transaction_id = %q, want empty (not wired)", msg.TransactionID)
+	if msg.TransactionID == "" {
+		t.Fatal("ton transaction_id is empty, want ledger id for the recipient view")
 	}
 	if msg.BalanceAfter <= 0 {
 		t.Fatalf("ton balance_after = %d, want post-grant balance", msg.BalanceAfter)

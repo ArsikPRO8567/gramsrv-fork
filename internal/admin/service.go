@@ -2107,13 +2107,15 @@ func (s *Service) grantBalance(ctx context.Context, req GrantStarsRequest) (Comm
 				// Раунд 58: формат продуктивного сервера (скриншот с прода кода
 				// Дурова): messageActionGiftTon с USD-эквивалентом в центах
 				// (вычисляется из нанотонов) и crypto-парой TON в нанотонах.
-				// transaction_id на проводе не задаётся (flags.0 отключён —
-				// заголовок с чисто фиат-ценой, как на проде); BalanceAfter
-				// привязывает к сообщению non-PTS updateStarsBalance в нанотонах.
+				// Раунд 59: transaction_id восстановлен — эталон показывает поле
+				// «Транзакция» в сообщении получателя (flags.0 проектируется только
+				// во вью получателя, !msg.Out). BalanceAfter привязывает к сообщению
+				// non-PTS updateStarsBalance в нанотонах.
 				gerr := s.giftMessages.SendSystemGiftTonServiceMessage(ctx, senderID, req.UserID, req.CommandID,
 					domain.MessageGiftTonAction{
 						Currency: "USD", Amount: domain.GiftTonUsdCents(req.Amount),
 						CryptoCurrency: "TON", CryptoAmount: req.Amount,
+						TransactionID: transactionID,
 						BalanceAfter: balance,
 					}, now)
 				if gerr != nil {

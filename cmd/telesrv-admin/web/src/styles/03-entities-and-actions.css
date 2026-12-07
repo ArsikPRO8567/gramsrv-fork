@@ -1272,6 +1272,55 @@
   min-width: 0;
 }
 
+/* Раунд 59: ряды дележек победителей в вариантах розыгрыша звёзд —
+   метка + два числовых поля + удаление; невалидная строка подсвечивается. */
+.winner-split-row {
+  display: grid;
+  grid-template-columns: minmax(74px, auto) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  grid-column: 1 / -1;
+}
+
+.winner-split-row .winner-split-label {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.winner-split-row input { min-width: 0; }
+
+.winner-split-row.winner-split-invalid input {
+  border-color: #d9534f;
+}
+
+.winner-split-remove {
+  padding: 6px;
+}
+
+.winner-split-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.winner-split-hint {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+/* Раунд 59: списки реквизитов и вариантов покупки — summary выровнен под
+   собственный набор колонок (chevron/identity/value/state/delete), чтобы
+   не наследовать 7-колоночный grid карточек Premium-планов. */
+.payment-plan-card > summary {
+  grid-template-columns: 20px minmax(160px, 1.45fr) minmax(92px, .55fr) minmax(122px, .7fr) auto minmax(96px, auto);
+}
+
 .premium-plan-field.wide,
 .premium-store-hint { grid-column: 1 / -1; }
 
@@ -1376,6 +1425,15 @@
   .premium-plan-summary-value:nth-of-type(4) { grid-area: fiat; }
   .premium-plan-card > summary > .badge { grid-area: source; justify-self: start; }
   .premium-plan-state { grid-area: state; }
+  .payment-plan-card > summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding-block: 10px;
+  }
+  .payment-plan-card > summary > .premium-plan-identity { flex: 1 1 160px; }
+  .payment-plan-card > summary > .premium-plan-summary-value { flex: 0 1 auto; }
+  .payment-plan-card > summary > .premium-plan-state { margin-left: auto; }
   .premium-plan-modal .premium-plan-groups { grid-template-columns: 1fr; }
 }
 

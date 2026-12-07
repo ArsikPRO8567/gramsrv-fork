@@ -102,11 +102,14 @@ VALUES ($1,0,true,now()) ON CONFLICT (user_id) DO NOTHING`, req.BuyerUserID)
                                 return fmt.Errorf("settle premium giveaway: invalid channel send receipt")
                         }
                         countriesJSON, _ := json.Marshal(giveaway.CountriesISO2)
+                        // Раунд 59: created_at — timestamptz (0208), unix-секунды
+                        // серверного времени конвертируются to_timestamp; до этого
+                        // settlement падал на encode args[13] (SQLSTATE XX000).
                         if _, err := tx.Exec(ctx, `
 INSERT INTO premium_giveaways
         (buyer_user_id,form_id,channel_id,launch_message_id,random_id,months,users,until_date,
          only_new_subscribers,winners_are_visible,prize_description,countries_json,purpose_json,state,created_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active',$14)`,
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active',to_timestamp($14))`,
                                 req.BuyerUserID, req.FormID, giveaway.BoostPeer.ID, sent.Message.ID, giveaway.RandomID,
                                 giveaway.Months, giveaway.Users, giveaway.UntilDate,
                                 giveaway.OnlyNewSubscribers, giveaway.WinnersAreVisible, giveaway.PrizeDescription,

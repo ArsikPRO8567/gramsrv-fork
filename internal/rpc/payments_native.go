@@ -132,12 +132,45 @@ func (r *Router) paymentsServicerBotID() int64 {
 	return domain.PremiumBotConfiguredUserID()
 }
 
+// paymentTokenizePath — путь на публичном Web-слушателе, на который клиент
+// шлёт реквизиты карты. Имя выбрано так, чтобы полный URL оканчивался на
+// ".smart-glocal.com/cds/v1/tokenize/card" — клиент Telegram Android
+// (PaymentFormActivity) использует override только при совпадении суффикса.
+const paymentTokenizePath = "/x.smart-glocal.com/cds/v1/tokenize/card"
+
+// paymentTokenizeBaseURL — публичный HTTPS-корень токенизации:
+// cfg.PaymentTokenizeURL, иначе cfg.PublicBaseURL. Пусто (не задано) — "".
+func (r *Router) paymentTokenizeBaseURL() string {
+	root := strings.TrimRight(strings.TrimSpace(r.cfg.PaymentTokenizeURL), "/")
+	if root == "" {
+		root = strings.TrimRight(strings.TrimSpace(r.cfg.PublicBaseURL), "/")
+	}
+	return root
+}
+
+// paymentCardNativeParams — общий набор native_params для нативного ввода
+// карты (раунд 59): smartglocal-токенизация на собственном эндпоинте,
+// страна и индекс отключены, имя владельца включено, Google Pay скрыт.
+// Пустая строка — корень токенизации не настроен.
+func (r *Router) paymentCardNativeParams() string {
+	root := r.paymentTokenizeBaseURL()
+	if root == "" {
+		return ""
+	}
+	return `{"tokenize_url": "` + root + paymentTokenizePath + `", "public_token": "telesrv-local", "need_country": false, "need_zip": false, "need_cardholder_name": true, "google_pay_hidden": true}`
+}
+
 // fiatStarsPaymentForm — форма фиатной покупки звёзд / розыгрыша.
-// Нативный ввод (раунд 57): без URL, can_save_credentials + password_missing
-// плюс native_provider="stripe" и native_params — клиент открывает
-// встроенную форму карты (Номер карты/ММ/ГГ/владелец/CVV/страна/индекс)
-// только при native_provider="stripe"/"smartglocal"; без него форма
-// оставалась без полей ввода (пустой WebView). Покупку обслуживает
+// Нативный ввод (раунд 57): без URL, can_save_credentials + password_missing.
+// Раунд 59: native_provider="smartglocal" + tokenize_url на собственный
+// HTTPS-эндпоинт — клиент Telegram Android POST-ит реквизиты карты
+// {"card":{"number",...}} на этот URL (только при суффиксе
+// .smart-glocal.com/cds/v1/tokenize/card — путь /x.smart-glocal.com/...),
+// получает токен и отправляет sendPaymentForm с inputPaymentCredentials
+// {"token":...}. Прежний native_provider="stripe" без publishable_key падал
+// в клиенте («Invalid Publishable Key») — sendPaymentForm не уходил вовсе.
+// native_params отключает страну/индекс (need_country/need_zip=false —
+// как попросил заказчик в раунде 59) и кнопку Google Pay. Покупку обслуживает
 // Premium Bot (bot_id = premium bot).
 func (r *Router) fiatStarsPaymentForm(
 	ctx context.Context,
@@ -184,13 +217,22 @@ func (r *Router) fiatStarsPaymentForm(
 	}
 	out.SetCanSaveCredentials(true)
 	out.SetPasswordMissing(true)
-	// Раунд 57: native_provider="stripe" включает нативную форму ввода карты
-	// в клиентах (isWebView=false). native_params задаёт опциональные поля
-	// формы: страна и индекс (как на продуктивном сервере), имя владельца,
-	// и отключает кнопку Google Pay. Данные карты клиент передаёт в
-	// inputPaymentCredentials.data — разбор parsePaymentCardData ниже.
-	out.SetNativeProvider("stripe")
-	out.SetNativeParams(tg.DataJSON{Data: `{"need_country": true, "need_zip": true, "need_cardholder_name": true, "google_pay_hidden": true}`})
+	// Раунд 59: токенизация на собственном эндпоинте. Раунд 57 задавал
+	// native_provider="stripe" без publishable_key — Stripe SDK клиента
+	// отклонял ключ до сетевого вызова («Invalid Publishable Key»), кнопка
+	// оплаты молчала. smartglocal позволяет задать tokenize_url, который
+	// клиент POST-ит сам; ответ {"data":{"token":...}} превращается в
+	// paymentJson {"token":...,"type":"card"} и уходит в sendPaymentForm —
+	// разбор в parsePaymentCardData ниже.
+	out.SetNativeProvider("smartglocal")
+	if params := r.paymentCardNativeParams(); params != "" {
+		out.SetNativeParams(tg.DataJSON{Data: params})
+	} else {
+		// Корень не настроен — форма без токенизации всё равно лучше,
+		// чем внешний Stripe: клиент нарисует поля, а реквизиты не
+		// уйдут никуда (sendPaymentForm вернёт валидационную ошибку).
+		out.SetNativeParams(tg.DataJSON{Data: `{"need_country": false, "need_zip": false, "need_cardholder_name": true, "google_pay_hidden": true}`})
+	}
 	return out
 }
 
@@ -216,6 +258,24 @@ func parsePaymentCardData(dataJSON string) (paymentCardInput, bool) {
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return paymentCardInput{}, false
+	}
+	// Раунд 59: smartglocal-токенизация на собственном эндпоинте — клиент
+	// возвращает {"token":"sc1_...","type":"card"}; реквизиты разворачиваются
+	// из токена (см. domain.EncodePaymentCardToken/DecodePaymentCardToken).
+	if token, ok := payload["token"].(string); ok {
+		decoded, decodedOK := domain.DecodePaymentCardToken(token)
+		if !decodedOK {
+			return paymentCardInput{}, false
+		}
+		number := domain.NormalizeCardNumber(decoded.Number)
+		if !domain.ValidCardNumber(number) {
+			return paymentCardInput{}, false
+		}
+		expYear := decoded.ExpYear
+		if expYear > 0 && expYear < 100 {
+			expYear += 2000
+		}
+		return paymentCardInput{Number: number, ExpMonth: decoded.ExpMonth, ExpYear: expYear, CVC: decoded.CVC}, true
 	}
 	stringField := func(keys ...string) string {
 		for _, key := range keys {

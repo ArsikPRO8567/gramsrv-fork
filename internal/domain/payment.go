@@ -8,7 +8,12 @@
 // снова проверяется по списку рабочих реквизитов.
 package domain
 
-import "errors"
+import (
+        "encoding/base64"
+        "encoding/json"
+        "errors"
+        "strings"
+)
 
 // PaymentCardCredential — один рабочий реквизит банковской карты.
 type PaymentCardCredential struct {
@@ -106,4 +111,55 @@ func CardAccepts(card PaymentCardCredential, number string, expMonth, expYear in
 		return false
 	}
 	return true
+}
+// ---- клиентская токенизация карты (раунд 59) ----
+//
+// Клиент Telegram Android при native_provider="smartglocal" сам POST-ит
+// реквизиты на tokenize_url (путь /x.smart-glocal.com/cds/v1/tokenize/card на
+// публичном Web-слушателе) и требует ответ {"data":{"token":"..."}}. Токен
+// клиент возвращает серверу в inputPaymentCredentials.data
+// ({"token":"...","type":"card"}), поэтому сервер кодирует в токен сами
+// реквизиты: EncodePaymentCardToken выдаёт "sc1_<base64url(JSON)>",
+// DecodePaymentCardToken разворачивает обратно. Проверка против рабочих
+// реквизитов админки по-прежнему выполняется в validatePaymentCredentials —
+// токен лишь транспорт.
+
+// PaymentCardTokenPayload — реквизиты внутри токена.
+type PaymentCardTokenPayload struct {
+        Number    string `json:"number"`
+        ExpMonth  int    `json:"exp_month"`
+        ExpYear   int    `json:"exp_year"`
+        CVC       string `json:"cvc"`
+}
+
+// PaymentCardTokenPrefix — версия формата токена.
+const PaymentCardTokenPrefix = "sc1_"
+
+// EncodePaymentCardToken упаковывает реквизиты карты в непрозрачный токен.
+func EncodePaymentCardToken(number string, expMonth, expYear int, cvc string) string {
+        payload, err := json.Marshal(PaymentCardTokenPayload{
+                Number: NormalizeCardNumber(number), ExpMonth: expMonth, ExpYear: expYear, CVC: cvc,
+        })
+        if err != nil {
+                return ""
+        }
+        return PaymentCardTokenPrefix + base64.RawURLEncoding.EncodeToString(payload)
+}
+
+// DecodePaymentCardToken разворачивает токен обратно в реквизиты. Пустой
+// результат означает «не наш токен» — вызов оставляет разбор других раскладок.
+func DecodePaymentCardToken(token string) (PaymentCardTokenPayload, bool) {
+        token = strings.TrimSpace(token)
+        if !strings.HasPrefix(token, PaymentCardTokenPrefix) {
+                return PaymentCardTokenPayload{}, false
+        }
+        raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(token, PaymentCardTokenPrefix))
+        if err != nil {
+                return PaymentCardTokenPayload{}, false
+        }
+        var payload PaymentCardTokenPayload
+        if err := json.Unmarshal(raw, &payload); err != nil || payload.Number == "" {
+                return PaymentCardTokenPayload{}, false
+        }
+        return payload, true
 }

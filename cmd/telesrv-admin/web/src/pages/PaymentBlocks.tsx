@@ -1,18 +1,22 @@
-// Раунд 56: блоки оплаты во вкладке «Звёзды и Premium».
+// Раунды 56/59: блоки оплаты во вкладке «Звёзды и Premium».
 // 1) Рабочие реквизиты банковских карт — список карт, которые сервер принимает
 //    для оплат (нативный ввод в клиенте). Добавление/удаление через команды
 //    payments.card.upsert / payments.card.delete.
 // 2) Варианты покупки звёзд — настраиваемое количество и цена для topup/gift/
 //    giveaway (stars.option.upsert / stars.option.delete).
+//    Раунд 59: цена вводится обычной суммой (целой или дробной, с точкой) и
+//    переводится в минорные единицы по знакам валюты; числовые поля можно
+//    полностью стереть и ввести своё значение; у делёжек победителей есть
+//    удаление и валидация «победители × звёзды = звёзды в варианте».
 
 import {
+  ChevronDown,
   CreditCard,
   Plus,
   Trash2
 } from "lucide-react";
 import { useState } from "react";
 import { ActionButton } from "../components/ActionButton";
-import { Badge } from "../components/ui";
 import { useI18n } from "../i18n";
 import type { PaymentCard, StarsPurchaseOption } from "../types";
 
@@ -57,48 +61,147 @@ function cardPayload(card: PaymentCard) {
   };
 }
 
-function newOption(kind: StarsPurchaseOption["kind"]): StarsPurchaseOption {
+// ---- раунд 59: цена как обычная сумма ----
+
+// Знаки после запятой у валюты (маленькая таблица: ничего экзотического в
+// настройках оплаты не ожидается; всё прочее — 2, как USD/EUR/RUB).
+function currencyFractionDigits(currency: string): number {
+  switch (currency.toUpperCase()) {
+    case "JPY": case "KRW": case "VND": case "CLP": case "ISK":
+    case "HUF": case "TWD": case "COP": case "PYG": case "XAF":
+    case "XOF": case "RSD": case "UGX": case "NGN":
+      return 0;
+    case "BHD": case "JOD": case "KWD": case "OMR": case "TND":
+    case "IQD": case "LYD":
+      return 3;
+    default:
+      return 2;
+  }
+}
+
+// parseMajorAmount("9.99") → 999 минорных единиц; "" → NaN (поле стёрто).
+function parseMajorAmount(raw: string, digits: number): number {
+  const text = raw.trim().replace(",", ".");
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    return Number.NaN;
+  }
+  const scale = Math.pow(10, digits);
+  return Math.round(parseFloat(text) * scale);
+}
+
+function formatMajorAmount(minor: number, digits: number): string {
+  return (minor / Math.pow(10, digits)).toFixed(digits);
+}
+
+function parseMinorInt(raw: string): number {
+  const text = raw.trim();
+  if (!/^\d+$/.test(text)) {
+    return Number.NaN;
+  }
+  return parseInt(text, 10);
+}
+
+// ---- черновик варианта (строковые поля — значения можно стирать) ----
+
+type WinnerDraft = { users: string; perUser: string };
+
+type OptionDraft = {
+  kind: StarsPurchaseOption["kind"];
+  stars: string;
+  currency: string;
+  amount: string;
+  yearlyBoosts: string;
+  winners: WinnerDraft[];
+  enabled: boolean;
+  sortOrder: string;
+  version: number;
+};
+
+function newOptionDraft(kind: StarsPurchaseOption["kind"]): OptionDraft {
   return {
     kind,
-    stars: 1000,
+    stars: "1000",
     currency: "USD",
-    amount: 99,
-    yearly_boosts: kind === "giveaway" ? 4 : 0,
-    winners: kind === "giveaway"
-      ? [{ users: 1, per_user_stars: 1000 }]
-      : [],
+    amount: "0.99",
+    yearlyBoosts: kind === "giveaway" ? "4" : "0",
+    winners: kind === "giveaway" ? [{ users: "1", perUser: "1000" }] : [],
     enabled: true,
-    sort_order: 100,
+    sortOrder: "100",
     version: 0
   };
 }
 
-function validOption(option: StarsPurchaseOption): boolean {
-  if (!(option.stars > 0) || !(option.amount > 0) || !/^[A-Z]{3}$/.test(option.currency)) {
+
+function validOptionDraft(draft: OptionDraft): boolean {
+  const stars = parseMinorInt(draft.stars);
+  const amount = parseMajorAmount(draft.amount, currencyFractionDigits(draft.currency));
+  if (!Number.isFinite(stars) || stars <= 0 || !Number.isFinite(amount) || amount <= 0) {
     return false;
   }
-  if (option.kind === "giveaway") {
-    return (option.winners ?? []).every((winner) =>
-      winner.users > 0 && winner.per_user_stars > 0 &&
-      winner.users * winner.per_user_stars === option.stars);
+  if (!/^[A-Za-z]{3}$/.test(draft.currency.trim())) {
+    return false;
+  }
+  const boosts = parseMinorInt(draft.yearlyBoosts || "0");
+  if (!Number.isFinite(boosts) || boosts < 0 || boosts > 100) {
+    return false;
+  }
+  const order = parseMinorInt(draft.sortOrder || "0");
+  if (!Number.isFinite(order) || order < 0) {
+    return false;
+  }
+  if (draft.kind === "giveaway") {
+    return draft.winners.every((winner) => {
+      const users = parseMinorInt(winner.users);
+      const perUser = parseMinorInt(winner.perUser);
+      return Number.isFinite(users) && users > 0 &&
+        Number.isFinite(perUser) && perUser > 0 &&
+        users * perUser === stars;
+    });
   }
   return true;
 }
 
-function optionPayload(option: StarsPurchaseOption) {
+function optionDraftWinnerInvalid(draft: OptionDraft, winner: WinnerDraft): boolean {
+  if (draft.kind !== "giveaway") {
+    return false;
+  }
+  const stars = parseMinorInt(draft.stars);
+  const users = parseMinorInt(winner.users);
+  const perUser = parseMinorInt(winner.perUser);
+  return !(Number.isFinite(users) && users > 0 &&
+    Number.isFinite(perUser) && perUser > 0 &&
+    users * perUser === stars);
+}
+
+function optionPayloadFromDraft(draft: OptionDraft) {
+  const stars = parseMinorInt(draft.stars);
+  const digits = currencyFractionDigits(draft.currency);
   return {
-    kind: option.kind,
-    stars: option.stars,
-    currency: option.currency.trim().toUpperCase(),
-    amount: option.amount,
-    yearly_boosts: option.yearly_boosts ?? 0,
-    winners: (option.winners ?? []).map((winner) => ({
-      users: winner.users, per_user_stars: winner.per_user_stars
+    kind: draft.kind,
+    stars,
+    currency: draft.currency.trim().toUpperCase(),
+    amount: parseMajorAmount(draft.amount, digits),
+    yearly_boosts: parseMinorInt(draft.yearlyBoosts || "0"),
+    winners: draft.winners.map((winner) => ({
+      users: parseMinorInt(winner.users),
+      per_user_stars: parseMinorInt(winner.perUser)
     })),
-    enabled: option.enabled,
-    sort_order: option.sort_order,
-    expected_version: option.version
+    enabled: draft.enabled,
+    sort_order: parseMinorInt(draft.sortOrder || "0"),
+    expected_version: draft.version
   };
+}
+
+// suggestedSplitForStars — значения новой делёжки: делим звёзды на 2, если
+// делится нацело, иначе на 1 (валидность «users × per_user = stars»).
+function suggestedSplitForStars(stars: number, existingUsers: number[]): WinnerDraft {
+  const taken = new Set(existingUsers);
+  for (const users of [2, 5, 10, 20, 50]) {
+    if (!taken.has(users) && stars % users === 0) {
+      return { users: String(users), perUser: String(stars / users) };
+    }
+  }
+  return { users: "1", perUser: String(stars) };
 }
 
 const OPTION_KINDS: StarsPurchaseOption["kind"][] = ["topup", "gift", "giveaway"];
@@ -118,8 +221,9 @@ export function PaymentCardsBlock({ cards, onReload }: {
       </div>
       <div className="premium-plan-list">
         {cards.map((card) => (
-          <details className="premium-plan-card" key={card.id}>
+          <details className="premium-plan-card payment-plan-card" key={card.id}>
             <summary>
+              <span className="premium-plan-chevron"><ChevronDown size={16} /></span>
               <span className="premium-plan-identity">
                 <strong>{card.label || maskedCard(card.card_number)}</strong>
                 <span>{maskedCard(card.card_number)}</span>
@@ -128,9 +232,9 @@ export function PaymentCardsBlock({ cards, onReload }: {
                 <small>{t("payment.expiry")}</small>
                 <strong>{card.expiry_month > 0 ? `${String(card.expiry_month).padStart(2, "0")}/${card.expiry_year}` : "—"}</strong>
               </span>
-              <Badge tone={card.enabled ? "good" : "neutral"}>
-                {card.enabled ? t("common.enabled") : t("common.disabled")}
-              </Badge>
+              <span className={`premium-plan-state ${card.enabled ? "enabled" : ""}`}>
+                <i />{card.enabled ? t("common.enabled") : t("common.disabled")}
+              </span>
               <ActionButton compact tone="danger" icon={<Trash2 size={13} />} label={t("payment.delete")}
                 path="/api/actions/payment-card-delete"
                 payload={() => ({ id: card.id })} onDone={onReload} />
@@ -139,6 +243,7 @@ export function PaymentCardsBlock({ cards, onReload }: {
         ))}
         <details className="premium-plan-card" open={!cards.length}>
           <summary>
+            <span className="premium-plan-chevron"><ChevronDown size={16} /></span>
             <span className="premium-plan-identity">
               <strong><Plus size={14} /> {t("payment.addCard")}</strong>
             </span>
@@ -153,12 +258,18 @@ export function PaymentCardsBlock({ cards, onReload }: {
                   onChange={(event) => setDraft({ ...draft, card_number: event.target.value })} />
               </label>
               <label className="premium-plan-field"><span>{t("payment.expiryMonth")}</span>
-                <input type="number" min={0} max={12} value={draft.expiry_month}
-                  onChange={(event) => setDraft({ ...draft, expiry_month: Number(event.target.value) })} />
+                <input inputMode="numeric" value={draft.expiry_month || ""}
+                  onChange={(event) => {
+                    const parsed = parseMinorInt(event.target.value);
+                    setDraft({ ...draft, expiry_month: Number.isFinite(parsed) ? parsed : 0 });
+                  }} />
               </label>
               <label className="premium-plan-field"><span>{t("payment.expiryYear")}</span>
-                <input type="number" min={0} max={2100} value={draft.expiry_year}
-                  onChange={(event) => setDraft({ ...draft, expiry_year: Number(event.target.value) })} />
+                <input inputMode="numeric" value={draft.expiry_year || ""}
+                  onChange={(event) => {
+                    const parsed = parseMinorInt(event.target.value);
+                    setDraft({ ...draft, expiry_year: Number.isFinite(parsed) ? parsed : 0 });
+                  }} />
               </label>
               <label className="premium-plan-field"><span>{t("payment.cvc")}</span>
                 <input value={draft.cvc ?? ""} onChange={(event) => setDraft({ ...draft, cvc: event.target.value })} />
@@ -189,8 +300,31 @@ export function StarsOptionsBlock({ options, onReload }: {
   onReload: () => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<StarsPurchaseOption>(newOption("topup"));
+  const [draft, setDraft] = useState<OptionDraft>(newOptionDraft("topup"));
   const [draftKind, setDraftKind] = useState<StarsPurchaseOption["kind"]>("topup");
+
+  const starsValue = parseMinorInt(draft.stars);
+  const starsValid = Number.isFinite(starsValue) && starsValue > 0;
+  const winnersBroken = draft.kind === "giveaway" &&
+    draft.winners.some((winner) => optionDraftWinnerInvalid(draft, winner));
+
+  // При изменении звёзд делёжки пересчитываются: победители сохраняются,
+  // «звёзд на победителя» = stars / users (когда делится нацело).
+  function applyStars(raw: string) {
+    const next = parseMinorInt(raw);
+    if (!Number.isFinite(next) || next <= 0) {
+      setDraft({ ...draft, stars: raw });
+      return;
+    }
+    const winners = draft.winners.map((winner) => {
+      const users = parseMinorInt(winner.users);
+      if (Number.isFinite(users) && users > 0 && next % users === 0) {
+        return { ...winner, perUser: String(next / users) };
+      }
+      return winner;
+    });
+    setDraft({ ...draft, stars: raw, winners });
+  }
 
   return (
     <section className="surface premium-catalog-compact">
@@ -199,35 +333,40 @@ export function StarsOptionsBlock({ options, onReload }: {
         <p className="section-hint">{t("payment.optionsHint")}</p>
       </div>
       <div className="premium-plan-list">
-        {options.map((option) => (
-          <details className="premium-plan-card" key={`${option.kind}:${option.stars}:${option.currency}`}>
-            <summary>
-              <span className="premium-plan-identity">
-                <strong>★ {option.stars}</strong>
-                <span>{t(`starsOptions.kind_${option.kind}`)}</span>
-              </span>
-              <span className="premium-plan-summary-value">
-                <small>{t("payment.price")}</small>
-                <strong>{option.currency} {option.amount}</strong>
-              </span>
-              {(option.winners ?? []).length > 0 && (
-                <span className="premium-plan-summary-value">
-                  <small>{t("payment.winnersCount")}</small>
-                  <strong>{(option.winners ?? []).map((winner) => winner.users).join(", ")}</strong>
+        {options.map((option) => {
+          const digits = currencyFractionDigits(option.currency);
+          return (
+            <details className="premium-plan-card payment-plan-card" key={`${option.kind}:${option.stars}:${option.currency}`}>
+              <summary>
+                <span className="premium-plan-chevron"><ChevronDown size={16} /></span>
+                <span className="premium-plan-identity">
+                  <strong>★ {option.stars}</strong>
+                  <span>{t(`starsOptions.kind_${option.kind}`)}</span>
                 </span>
-              )}
-              <Badge tone={option.enabled ? "good" : "neutral"}>
-                {option.enabled ? t("common.enabled") : t("common.disabled")}
-              </Badge>
-              <ActionButton compact tone="danger" icon={<Trash2 size={13} />} label={t("payment.delete")}
-                path="/api/actions/stars-option-delete"
-                payload={() => ({ kind: option.kind, stars: option.stars, currency: option.currency })}
-                onDone={onReload} />
-            </summary>
-          </details>
-        ))}
+                <span className="premium-plan-summary-value">
+                  <small>{t("payment.price")}</small>
+                  <strong>{option.currency} {formatMajorAmount(option.amount, digits)}</strong>
+                </span>
+                {(option.winners ?? []).length > 0 && (
+                  <span className="premium-plan-summary-value">
+                    <small>{t("payment.winnersCount")}</small>
+                    <strong>{(option.winners ?? []).map((winner) => winner.users).join(", ")}</strong>
+                  </span>
+                )}
+                <span className={`premium-plan-state ${option.enabled ? "enabled" : ""}`}>
+                  <i />{option.enabled ? t("common.enabled") : t("common.disabled")}
+                </span>
+                <ActionButton compact tone="danger" icon={<Trash2 size={13} />} label={t("payment.delete")}
+                  path="/api/actions/stars-option-delete"
+                  payload={() => ({ kind: option.kind, stars: option.stars, currency: option.currency })}
+                  onDone={onReload} />
+              </summary>
+            </details>
+          );
+        })}
         <details className="premium-plan-card" open={!options.length}>
           <summary>
+            <span className="premium-plan-chevron"><ChevronDown size={16} /></span>
             <span className="premium-plan-identity">
               <strong><Plus size={14} /> {t("payment.addOption")}</strong>
             </span>
@@ -239,7 +378,7 @@ export function StarsOptionsBlock({ options, onReload }: {
                   onChange={(event) => {
                     const kind = event.target.value as StarsPurchaseOption["kind"];
                     setDraftKind(kind);
-                    setDraft(newOption(kind));
+                    setDraft(newOptionDraft(kind));
                   }}>
                   {OPTION_KINDS.map((kind) => (
                     <option key={kind} value={kind}>{t(`starsOptions.kind_${kind}`)}</option>
@@ -247,51 +386,67 @@ export function StarsOptionsBlock({ options, onReload }: {
                 </select>
               </label>
               <label className="premium-plan-field"><span>{t("payment.stars")}</span>
-                <input type="number" min={1} value={draft.stars}
-                  onChange={(event) => setDraft({ ...draft, stars: Number(event.target.value) })} />
+                <input inputMode="numeric" value={draft.stars} placeholder="1000"
+                  onChange={(event) => applyStars(event.target.value)} />
               </label>
               <label className="premium-plan-field"><span>{t("payment.currency")}</span>
                 <input maxLength={3} value={draft.currency}
                   onChange={(event) => setDraft({ ...draft, currency: event.target.value.toUpperCase() })} />
               </label>
               <label className="premium-plan-field"><span>{t("payment.price")}</span>
-                <input type="number" min={1} value={draft.amount}
-                  onChange={(event) => setDraft({ ...draft, amount: Number(event.target.value) })} />
+                <input inputMode="decimal" value={draft.amount} placeholder="9.99"
+                  onChange={(event) => setDraft({ ...draft, amount: event.target.value })} />
               </label>
-              {draftKind === "giveaway" && (
+              {draft.kind === "giveaway" && (
                 <label className="premium-plan-field"><span>{t("payment.yearlyBoosts")}</span>
-                  <input type="number" min={0} max={100} value={draft.yearly_boosts ?? 0}
-                    onChange={(event) => setDraft({ ...draft, yearly_boosts: Number(event.target.value) })} />
+                  <input inputMode="numeric" value={draft.yearlyBoosts} placeholder="4"
+                    onChange={(event) => setDraft({ ...draft, yearlyBoosts: event.target.value })} />
                 </label>
               )}
-              {draftKind === "giveaway" && (draft.winners ?? []).map((winner, index) => (
-                <div className="premium-plan-field" key={index}>
-                  <span>{t("payment.winnerSplit", { index: index + 1 })}</span>
-                  <div className="premium-input-affix">
-                    <input type="number" min={1} value={winner.users} aria-label={t("payment.winnerUsers")}
-                      onChange={(event) => {
-                        const next = [...(draft.winners ?? [])];
-                        next[index] = { ...winner, users: Number(event.target.value) };
-                        setDraft({ ...draft, winners: next });
-                      }} />
-                    <input type="number" min={1} value={winner.per_user_stars} aria-label={t("payment.winnerStars")}
-                      onChange={(event) => {
-                        const next = [...(draft.winners ?? [])];
-                        next[index] = { ...winner, per_user_stars: Number(event.target.value) };
-                        setDraft({ ...draft, winners: next });
-                      }} />
-                  </div>
+              {draft.kind === "giveaway" && draft.winners.map((winner, index) => (
+                <div className={`winner-split-row ${optionDraftWinnerInvalid(draft, winner) ? "winner-split-invalid" : ""}`} key={index}>
+                  <span className="winner-split-label">{t("payment.winnerSplit", { index: index + 1 })}</span>
+                  <input inputMode="numeric" value={winner.users} aria-label={t("payment.winnerUsers")} placeholder="2"
+                    onChange={(event) => {
+                      const next = [...draft.winners];
+                      const users = parseMinorInt(event.target.value);
+                      if (Number.isFinite(users) && users > 0 && starsValid && starsValue % users === 0) {
+                        next[index] = { users: event.target.value, perUser: String(starsValue / users) };
+                      } else {
+                        next[index] = { ...winner, users: event.target.value };
+                      }
+                      setDraft({ ...draft, winners: next });
+                    }} />
+                  <input inputMode="numeric" value={winner.perUser} aria-label={t("payment.winnerStars")} placeholder="500"
+                    onChange={(event) => {
+                      const next = [...draft.winners];
+                      next[index] = { ...winner, perUser: event.target.value };
+                      setDraft({ ...draft, winners: next });
+                    }} />
+                  <button className="btn icon winner-split-remove" type="button"
+                    aria-label={t("payment.removeSplit")}
+                    title={t("payment.removeSplit")}
+                    onClick={() => setDraft({ ...draft, winners: draft.winners.filter((_, at) => at !== index) })}>
+                    <Trash2 size={13} />
+                  </button>
                 </div>
               ))}
-              {draftKind === "giveaway" && (
-                <button className="btn icon-text" type="button"
-                  onClick={() => setDraft({ ...draft, winners: [...(draft.winners ?? []), { users: 1, per_user_stars: draft.stars }] })}>
-                  <Plus size={13} /> {t("payment.addWinnerSplit")}
-                </button>
+              {draft.kind === "giveaway" && (
+                <div className="winner-split-actions">
+                  <button className="btn icon-text" type="button"
+                    disabled={!starsValid}
+                    onClick={() => {
+                      const split = suggestedSplitForStars(starsValue, draft.winners.map((winner) => parseMinorInt(winner.users)));
+                      setDraft({ ...draft, winners: [...draft.winners, split] });
+                    }}>
+                    <Plus size={13} /> {t("payment.addWinnerSplit")}
+                  </button>
+                  {winnersBroken && <small className="winner-split-hint">{t("payment.winnersHint")}</small>}
+                </div>
               )}
               <label className="premium-plan-field"><span>{t("premium.sortOrder")}</span>
-                <input type="number" value={draft.sort_order}
-                  onChange={(event) => setDraft({ ...draft, sort_order: Number(event.target.value) })} />
+                <input inputMode="numeric" value={draft.sortOrder} placeholder="100"
+                  onChange={(event) => setDraft({ ...draft, sortOrder: event.target.value })} />
               </label>
               <label className="gift-switch">
                 <input type="checkbox" checked={draft.enabled}
@@ -303,9 +458,9 @@ export function StarsOptionsBlock({ options, onReload }: {
             <footer className="premium-plan-footer">
               <ActionButton compact tone="neutral" icon={<Plus size={13} />} label={t("payment.save")}
                 path="/api/actions/stars-option-upsert"
-                disabled={!validOption(draft)}
-                payload={() => optionPayload(draft)}
-                onDone={() => { setDraft(newOption(draftKind)); onReload(); }} />
+                disabled={!validOptionDraft(draft)}
+                payload={() => optionPayloadFromDraft(draft)}
+                onDone={() => { setDraft(newOptionDraft(draftKind)); onReload(); }} />
             </footer>
           </div>
         </details>

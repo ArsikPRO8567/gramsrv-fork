@@ -85,6 +85,15 @@ type Config struct {
         RtmpIngestURL string
         // PublicBaseURL 是所有客户端可见 telesrv 链接的公开根 URL。
         PublicBaseURL string
+        // PaymentTokenizeURL — публичный HTTPS-корень для клиентской токенизации
+        // карт (раунд 59). Клиент Telegram Android при native_provider=
+        // "smartglocal" шлёт реквизиты на native_params.tokenize_url; URL обязан
+        // оканчиваться на ".smart-glocal.com/cds/v1/tokenize/card" (проверка в
+        // PaymentFormActivity) — сервер раздаёт путь
+        // /x.smart-glocal.com/cds/v1/tokenize/card на публичном Web-слушателе.
+        // Пусто → используется PublicBaseURL. Переопределяется переменной
+        // TELESRV_PAYMENT_TOKENIZE_URL, если публичный корень недоступен с телефона.
+        PaymentTokenizeURL string
         // UpdatePublicURL is advertised as help.getConfig.autoupdate_url_prefix.
         // Empty keeps the native desktop updater disabled.
         UpdatePublicURL string
