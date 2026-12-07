@@ -135,6 +135,26 @@ export type StarsGiveawayWinnerOption = {
   per_user_stars: number;
 };
 
+// Раунд 60: предоплаченный розыгрыш канала (prepaidGiveaway /
+// prepaidStarsGiveaway). Админка создаёт запись; администраторы канала
+// запускают её сами (payments.launchPrepaidGiveaway).
+export type ChannelPrepaidGiveaway = {
+  id: number;
+  giveaway_id: number;
+  channel_id: number;
+  kind: "premium" | "stars";
+  months: number;
+  quantity: number;
+  stars: number;
+  boosts: number;
+  status: "available" | "launched";
+  created_by: number;
+  created_at: number;
+  launched_by?: number;
+  launched_at?: number;
+  launch_message_id?: number;
+};
+
 export type StarsPurchaseOption = {
   kind: "topup" | "gift" | "giveaway";
   stars: number;
@@ -149,6 +169,10 @@ export type StarsPurchaseOption = {
 
 export type StarsOptionsResponse = {
   options: StarsPurchaseOption[] | null;
+};
+
+export type PrepaidGiveawaysResponse = {
+  giveaways: ChannelPrepaidGiveaway[] | null;
 };
 
 export type ChannelRow = {

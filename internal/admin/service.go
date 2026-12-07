@@ -339,6 +339,13 @@ type ChannelsService interface {
 	AdminSetPhoto(ctx context.Context, channelID int64, photo domain.Photo) (domain.Channel, error)
 }
 
+// PrepaidGiveawayService — необязательная возможность канального хранилища:
+// предоплаченные розыгрыши (раунд 60, prepaidGiveaway/prepaidStarsGiveaway).
+type PrepaidGiveawayService interface {
+	CreatePrepaidGiveaway(ctx context.Context, giveaway domain.ChannelPrepaidGiveaway) (domain.ChannelPrepaidGiveaway, error)
+	ListPrepaidGiveaways(ctx context.Context, channelID int64, status domain.PrepaidGiveawayStatus, limit int) ([]domain.ChannelPrepaidGiveaway, error)
+}
+
 type ChannelNotifier interface {
 	NotifyChannelChanged(ctx context.Context, ch domain.Channel) error
 }
@@ -3692,6 +3699,65 @@ func (s *Service) SetChannelFlags(ctx context.Context, req SetChannelFlagsReques
 		}
 		return CommandResult{Message: "channel flags updated", Details: details}, nil
 	})
+}
+
+// ActionCreatePrepaidGiveaway — аудит-действие создания предоплаченного розыгрыша.
+const ActionCreatePrepaidGiveaway = "channel.prepaid_giveaway.create"
+
+// CreatePrepaidGiveawayRequest — параметры предоплаченного розыгрыша канала
+// (раунд 60): подписочный (months+quantity) или звёздный (stars+quantity+boosts).
+type CreatePrepaidGiveawayRequest struct {
+	CommandMeta
+	ChannelID int64  `json:"channel_id"`
+	Kind      string `json:"kind"`
+	Months    int    `json:"months"`
+	Stars     int64  `json:"stars"`
+	Quantity  int    `json:"quantity"`
+	Boosts    int    `json:"boosts"`
+	ActorID   int64  `json:"actor_id"`
+}
+
+// CreateChannelPrepaidGiveaway создаёт предоплаченный розыгрыш для канала.
+// Звёздные записи требуют делимости звёзд на число победителей:
+// stars_giveaways хранит целое per_user_stars (users*per_user = stars).
+func (s *Service) CreateChannelPrepaidGiveaway(ctx context.Context, req CreatePrepaidGiveawayRequest) (domain.ChannelPrepaidGiveaway, error) {
+	if req.ChannelID <= 0 || req.Quantity <= 0 {
+		return domain.ChannelPrepaidGiveaway{}, fmt.Errorf("channel_id and quantity are required")
+	}
+	store, ok := s.channels.(PrepaidGiveawayService)
+	if !ok {
+		return domain.ChannelPrepaidGiveaway{}, fmt.Errorf("prepaid giveaways are not configured")
+	}
+	kind := domain.PrepaidGiveawayKind(strings.ToLower(strings.TrimSpace(req.Kind)))
+	if kind != domain.PrepaidGiveawayPremium && kind != domain.PrepaidGiveawayStars {
+		return domain.ChannelPrepaidGiveaway{}, fmt.Errorf("kind must be premium or stars")
+	}
+	giveaway := domain.ChannelPrepaidGiveaway{
+		ChannelID: req.ChannelID, Kind: kind, Months: req.Months, Stars: req.Stars,
+		Quantity: req.Quantity, Boosts: req.Boosts, CreatedBy: req.ActorID,
+	}
+	if !giveaway.Valid() {
+		if kind == domain.PrepaidGiveawayPremium {
+			return domain.ChannelPrepaidGiveaway{}, fmt.Errorf("months must be positive for premium giveaways")
+		}
+		return domain.ChannelPrepaidGiveaway{}, fmt.Errorf("stars must be positive for stars giveaways")
+	}
+	if kind == domain.PrepaidGiveawayStars && req.Stars%int64(req.Quantity) != 0 {
+		return domain.ChannelPrepaidGiveaway{}, fmt.Errorf("stars must be divisible by quantity (per-user stars must be whole)")
+	}
+	return store.CreatePrepaidGiveaway(ctx, giveaway)
+}
+
+// ListChannelPrepaidGiveaways — список предоплаченных розыгрышей канала.
+func (s *Service) ListChannelPrepaidGiveaways(ctx context.Context, channelID int64) ([]domain.ChannelPrepaidGiveaway, error) {
+	if channelID <= 0 {
+		return nil, fmt.Errorf("channel_id is required")
+	}
+	store, ok := s.channels.(PrepaidGiveawayService)
+	if !ok {
+		return nil, fmt.Errorf("prepaid giveaways are not configured")
+	}
+	return store.ListPrepaidGiveaways(ctx, channelID, "", 200)
 }
 
 // SetChannelSettings applies an admin moderation-settings patch to a channel/supergroup.

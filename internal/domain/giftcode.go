@@ -23,6 +23,10 @@ type GiftCodeSource string
 const (
 	GiftCodeSourceGiveaway GiftCodeSource = "giveaway"
 	GiftCodeSourceAdmin    GiftCodeSource = "admin"
+	// GiftCodeSourceCommand — код, выпущенный командой /premium … is_giftcode
+	// (раунд 60): получатель активирует его сам (payments.applyGiftCode) или
+	// передаёт другому пользователю через t.me/giftcode-ссылку.
+	GiftCodeSourceCommand GiftCodeSource = "command"
 )
 
 // GiftCode — один гифткод Premium.

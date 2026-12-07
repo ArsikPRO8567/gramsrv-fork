@@ -104,30 +104,121 @@ func TestPaidMessagesChargeAndRefundPostgres(t *testing.T) {
                 t.Fatalf("replay charged again: before=%d after=%d", before, after)
         }
 
-        // Возврат через RefundPaidMessages: брутто одной успешной оплаты — 10
-        // (вторая попытка откатилась вместе с транзакцией — проводок нет).
-        refund, err := stars.RefundPaidMessages(ctx, owner.ID, payer.ID, now+3)
+        // ---- Раунд 60: семантика возврата ----
+        // Возврат ограничен балансом получателя и кратен целым сообщениям
+        // (целым проводкам платежа): брутто 10, баланс получателя 8 (< цены
+        // сообщения) — вернуть нечего, диалог клиента покажет пустой возврат.
+        refundable, err := stars.RefundablePaidMessagesRevenue(ctx, owner.ID, payer.ID)
+        if err != nil || refundable != 0 {
+                t.Fatalf("refundable revenue = %d err %v, want 0 (balance 8 < price 10)", refundable, err)
+        }
+        if refund, err := stars.RefundPaidMessages(ctx, owner.ID, payer.ID, now+3); err != nil || refund.Refunded != 0 {
+                t.Fatalf("refund with balance below one message = %+v err %v, want empty", refund, err)
+        }
+
+        // Пример из постановки раунда 60 (в масштабе): потрачено 510 (одно
+        // сообщение по 10 и пять по 100), на балансе получателя 350 —
+        // доступно к возврату 310 (три целых сообщения по 100 и одно по 10,
+        // каждая проводка = одно целое сообщение). Старые проводки при
+        // возврате не изменяются: создаются новые парные записи
+        // (refunded=true) у обеих сторон.
+        for i := 0; i < 5; i++ {
+                if _, err := stars.Credit(ctx, payer.ID, 100, domain.StarsReasonAdjust, domain.Peer{}, now+9+i, "", ""); err != nil {
+                        t.Fatalf("top up payer round %d: %v", i, err)
+                }
+                if _, err := messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
+                        SenderUserID:     payer.ID,
+                        RecipientUserID:  owner.ID,
+                        RandomID:         77200 + int64(i),
+                        Message:          "paid hello bulk",
+                        Date:             now + 10 + i,
+                        PaidMessageStars: 100,
+                }); err != nil {
+                        t.Fatalf("bulk paid send %d: %v", i, err)
+                }
+        }
+        // Нетто-выручка получателя за 5 сообщений по 100 при 850‰: 5*85=425,
+        // плюс прежние 8 → 433. Баланс для примера ограничиваем до 350.
+        if got := mustBalance(t, stars, owner.ID); got != 433 {
+                t.Fatalf("owner balance after bulk sends = %d, want 433", got)
+        }
+        if _, err := stars.Debit(ctx, owner.ID, 83, domain.StarsReasonAdjust, domain.Peer{}, now+20, "", ""); err != nil {
+                t.Fatalf("cap owner balance to 350: %v", err)
+        }
+        refundable, err = stars.RefundablePaidMessagesRevenue(ctx, owner.ID, payer.ID)
+        if err != nil || refundable != 310 {
+                t.Fatalf("refundable revenue = %d err %v, want 310 (balance 350: 3x100 + 1x10)", refundable, err)
+        }
+        if revenue, err := stars.PaidMessagesRevenue(ctx, payer.ID, domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}); err != nil || revenue != 510 {
+                t.Fatalf("gross revenue = %d err %v, want 510", revenue, err)
+        }
+        refund, err := stars.RefundPaidMessages(ctx, owner.ID, payer.ID, now+21)
         if err != nil {
                 t.Fatalf("refund paid messages: %v", err)
         }
-        if refund.Refunded != 10 || refund.Charges != 1 {
-                t.Fatalf("refund = %+v, want refunded 10 charges 1", refund)
+        if refund.Refunded != 310 || refund.ClawedBack != 310 || refund.Charges != 4 {
+                t.Fatalf("refund = %+v, want refunded 310 clawed 310 charges 4", refund)
         }
-        if got := mustBalance(t, stars, payer.ID); got != before+10 {
-                t.Fatalf("payer balance after refund = %d, want %d", got, before+10)
+        // Плательщик получил ровно сумму возврата (первая попытка возврата
+        // выше была пустой — баланс получателя не покрывал даже одно
+        // сообщение, поэтому надбавка только +310).
+        if got := mustBalance(t, stars, payer.ID); got != before+310 {
+                t.Fatalf("payer balance after refund = %d, want %d", got, before+310)
         }
-        // Получатель теряет свою нетто-выручку (8), баланс уходит в ноль.
-        if got := mustBalance(t, stars, owner.ID); got != 0 {
-                t.Fatalf("owner balance after claw back = %d, want 0", got)
+        // Получатель: 350 - 310 = 40. Старые проводки не изменяются: нетто-
+        // остаток выручки (PaidMessagesRevenue) по-прежнему 200, но ДОСТУПНО
+        // к возврату 0 — баланса 40 не хватает даже на одно целое сообщение
+        // (100). Диалог клиента честно показывает пустой возврат.
+        if got := mustBalance(t, stars, owner.ID); got != 40 {
+                t.Fatalf("owner balance after refund = %d, want 40", got)
         }
-        if revenue, err := stars.PaidMessagesRevenue(ctx, payer.ID, domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}); err != nil || revenue != 0 {
-                t.Fatalf("revenue after refund = %d err %v, want 0", revenue, err)
+        if revenue, err := stars.PaidMessagesRevenue(ctx, payer.ID, domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}); err != nil || revenue != 510 {
+                t.Fatalf("gross revenue after refund = %d err %v, want 510 (old rows unchanged)", revenue, err)
         }
-
-        // Повторный возврат — пустой (исходные проводки помечены refunded).
-        again, err := stars.RefundPaidMessages(ctx, owner.ID, payer.ID, now+4)
-        if err != nil || again.Refunded != 0 || again.Charges != 0 {
-                t.Fatalf("second refund = %+v err %v, want empty", again, err)
+        if refundable, err := stars.RefundablePaidMessagesRevenue(ctx, owner.ID, payer.ID); err != nil || refundable != 0 {
+                t.Fatalf("refundable after refund = %d err %v, want 0 (balance 40 < whole message)", refundable, err)
+        }
+        // Достаточный баланс снова открывает возврат остатка: 2 целых
+        // сообщения по 100.
+        if _, err := stars.Credit(ctx, owner.ID, 160, domain.StarsReasonAdjust, domain.Peer{}, now+30, "", ""); err != nil {
+                t.Fatalf("top up owner balance: %v", err)
+        }
+        if refundable, err := stars.RefundablePaidMessagesRevenue(ctx, owner.ID, payer.ID); err != nil || refundable != 200 {
+                t.Fatalf("refundable after top up = %d err %v, want 200", refundable, err)
+        }
+        // Старые проводки (плата и выручка) не помечены refunded — «старые
+        // остаются без изменений»; помечены только НОВЫЕ возвратные строки.
+        var markedOld int
+        if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM stars_transactions
+WHERE user_id = $1 AND reason = $2 AND refunded AND amount < 0
+  AND peer_id = $3`, payer.ID, string(domain.StarsReasonPaidMessage), owner.ID).Scan(&markedOld); err != nil {
+                t.Fatalf("count old refunded charges: %v", err)
+        }
+        if markedOld != 0 {
+                t.Fatalf("old charge rows were modified: %d marked refunded", markedOld)
+        }
+        var newRefundRows int
+        if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM stars_transactions
+WHERE user_id = $1 AND reason = $2 AND refunded AND amount > 0
+  AND peer_id = $3`, payer.ID, string(domain.StarsReasonPaidMessage), owner.ID).Scan(&newRefundRows); err != nil {
+                t.Fatalf("count new refund credits: %v", err)
+        }
+        if newRefundRows != 1 {
+                t.Fatalf("payer refund credit rows = %d, want 1", newRefundRows)
+        }
+        // Повторный возврат возвращает только остаток — 2 целых сообщения.
+        again, err := stars.RefundPaidMessages(ctx, owner.ID, payer.ID, now+31)
+        if err != nil || again.Refunded != 200 || again.Charges != 2 {
+                t.Fatalf("second refund = %+v err %v, want refunded 200 charges 2", again, err)
+        }
+        if got := mustBalance(t, stars, payer.ID); got != before+310+200 {
+                t.Fatalf("payer balance after second refund = %d, want %d", got, before+310+200)
+        }
+        if got := mustBalance(t, stars, owner.ID); got != 200-200 {
+                t.Fatalf("owner balance after second refund = %d, want 0", got)
+        }
+        if refundable, err := stars.RefundablePaidMessagesRevenue(ctx, owner.ID, payer.ID); err != nil || refundable != 0 {
+                t.Fatalf("refundable after second refund = %d err %v, want 0", refundable, err)
         }
 }
 

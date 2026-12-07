@@ -1,8 +1,8 @@
 package rpc
 
-// Раунд 59: форма фиатной оплаты — токенизация на собственном smartglocal-подобном
-// эндпоинте (native_provider="smartglocal" + tokenize_url), поля страны/индекса
-// отключены, разбор реквизитов из клиентского токена.
+// Раунды 59/60: форма фиатной оплаты. Раунд 60 — сервер сам выступает
+// платёжным сервером (без native_provider/tokenize_url); разбор реквизитов
+// из клиентского токена sc1_… сохранён для совместимости.
 
 import (
 	"context"
@@ -13,10 +13,11 @@ import (
 	"telesrv/internal/domain"
 )
 
-// Форма обязана отдавать smartglocal + tokenize_url с суффиксом, который
-// проверяет клиент Telegram Android; страна и индекс отключены (need_country/
-// need_zip=false), имя владельца и скрытие Google Pay — прежние.
-func TestFiatStarsPaymentFormNativeParamsR59(t *testing.T) {
+// Раунд 60: форма фиатной оплаты БЕЗ native_provider/tokenize_url — сервер сам
+// выступает платёжным сервером: реквизиты приходят по MTProto
+// (sendPaymentForm/inputPaymentCredentials) и валидируются на бэкенде.
+// Сохранение реквизитов в аккаунт остаётся включённым.
+func TestFiatStarsPaymentFormServerSideR60(t *testing.T) {
 	r, sender, _, _ := starGiftTestRouter(t)
 	ctx := WithUserID(context.Background(), sender.ID)
 	opt := r.devStarsTopupOptions(ctx)[0]
@@ -31,39 +32,17 @@ func TestFiatStarsPaymentFormNativeParamsR59(t *testing.T) {
 	if !ok {
 		t.Fatalf("form = %T", formRes)
 	}
-	if provider, ok := form.GetNativeProvider(); !ok || provider != "smartglocal" {
-		t.Fatalf("native_provider = %q/%v, want smartglocal", provider, ok)
+	if _, ok := form.GetNativeProvider(); ok {
+		t.Fatalf("native_provider must be absent (server is the payment server), got %q", func() string {
+			v, _ := form.GetNativeProvider()
+			return v
+		}())
 	}
-	params, ok := form.GetNativeParams()
-	if !ok {
-		t.Fatal("native_params missing")
+	if _, ok := form.GetNativeParams(); ok {
+		t.Fatal("native_params must be absent (no external tokenization)")
 	}
-	json := params.Data
-	if !contains(json, `"need_country": false`) || !contains(json, `"need_zip": false`) {
-		t.Fatalf("native_params must disable country/zip: %s", json)
-	}
-	if contains(json, `"need_country": true`) || contains(json, `"need_zip": true`) {
-		t.Fatalf("native_params must not request country/zip: %s", json)
-	}
-	if !contains(json, `"need_cardholder_name": true`) || !contains(json, `"google_pay_hidden": true`) {
-		t.Fatalf("native_params lost cardholder/google_pay flags: %s", json)
-	}
-	if !contains(json, `"tokenize_url": "`) {
-		t.Fatalf("native_params lost tokenize_url: %s", json)
-	}
-	// Суффикс, по которому клиент включает override токенизации.
-	const suffix = ".smart-glocal.com/cds/v1/tokenize/card"
-	idx := indexOf(json, `"tokenize_url": "`)
-	if idx < 0 {
-		t.Fatal("unreachable")
-	}
-	rest := json[idx+len(`"tokenize_url": "`):]
-	end := indexOf(rest, `"`)
-	if end < 0 || !hasSuffix(rest[:end], suffix) {
-		t.Fatalf("tokenize_url %q must end with %s", rest[:end], suffix)
-	}
-	if !hasPrefix(rest[:end], "https://") {
-		t.Fatalf("tokenize_url must be https: %q", rest[:end])
+	if !form.CanSaveCredentials || !form.PasswordMissing {
+		t.Fatalf("can_save_credentials=%v password_missing=%v, want true/true", form.CanSaveCredentials, form.PasswordMissing)
 	}
 }
 

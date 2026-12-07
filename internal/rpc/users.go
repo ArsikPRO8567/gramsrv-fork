@@ -265,6 +265,14 @@ func (r *Router) buildUserFullProjection(ctx context.Context, currentUserID int6
 		Settings:       tg.PeerSettings{},
 		NotifySettings: *tdesktop.NotifySettings(),
 	}
+	// Раунд 60: баннер платных сообщений и в users.getFullUser — клиенты
+	// кэшируют peerSettings из getFullUser так же, как из
+	// messages.getPeerSettings; без него табличка «Каждое сообщение вам
+	// стоит для [пользователя] N звёзд» с кнопкой возврата не появляется
+	// у получателя платы (Settings остаётся пустым).
+	if u.ID != currentUserID {
+		full.Settings = tgPeerSettings(r.paidMessagesPeerSettingsHint(ctx, currentUserID, u.ID, domain.PeerSettings{}))
+	}
 	if u.ID != currentUserID {
 		if svc, ok := r.deps.Messages.(PrivateNoForwardsService); ok {
 			state, err := svc.GetPrivateNoForwards(ctx, currentUserID, u.ID)

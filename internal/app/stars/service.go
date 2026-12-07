@@ -167,6 +167,17 @@ func (s *Service) PaidMessagesRevenue(ctx context.Context, payerUserID int64, pe
 	return s.store.PaidMessagesRevenue(ctx, payerUserID, peer)
 }
 
+// RefundablePaidMessagesRevenue возвращает сумму, доступную к возврату
+// получателем платных сообщений (раунд 60): для приватных чатов — расчёт с
+// ограничением по балансу получателя и кратности целым сообщениям, для
+// monoforum — прежняя брутто-сумма.
+func (s *Service) RefundablePaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error) {
+	if payerUserID <= 0 || peer.ID <= 0 || peer.Type != domain.PeerTypeUser {
+		return s.PaidMessagesRevenue(ctx, payerUserID, peer)
+	}
+	return s.store.RefundablePaidMessagesRevenue(ctx, peer.ID, payerUserID)
+}
+
 // ListTransactions 按方向与顺序做 keyset 分页，首读时惰性授予。
 func (s *Service) ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error) {
 	query, err := domain.NormalizeStarsTransactionQuery(query)

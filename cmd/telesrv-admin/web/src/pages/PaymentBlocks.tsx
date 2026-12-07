@@ -13,6 +13,8 @@ import {
   ChevronDown,
   CreditCard,
   Plus,
+  Save,
+  Settings2,
   Trash2
 } from "lucide-react";
 import { useState } from "react";
@@ -192,6 +194,25 @@ function optionPayloadFromDraft(draft: OptionDraft) {
   };
 }
 
+// optionToDraft — черновик редактора из сохранённого варианта (раунд 60).
+function optionToDraft(option: StarsPurchaseOption): OptionDraft {
+  const digits = currencyFractionDigits(option.currency);
+  return {
+    kind: option.kind,
+    stars: String(option.stars),
+    currency: option.currency,
+    amount: formatMajorAmount(option.amount, digits),
+    yearlyBoosts: String(option.yearly_boosts ?? 0),
+    winners: (option.winners ?? []).map((winner) => ({
+      users: String(winner.users),
+      perUser: String(winner.per_user_stars)
+    })),
+    enabled: option.enabled,
+    sortOrder: String(option.sort_order ?? 0),
+    version: option.version ?? 0
+  };
+}
+
 // suggestedSplitForStars — значения новой делёжки: делим звёзды на 2, если
 // делится нацело, иначе на 1 (валидность «users × per_user = stars»).
 function suggestedSplitForStars(stars: number, existingUsers: number[]): WinnerDraft {
@@ -205,6 +226,61 @@ function suggestedSplitForStars(stars: number, existingUsers: number[]): WinnerD
 }
 
 const OPTION_KINDS: StarsPurchaseOption["kind"][] = ["topup", "gift", "giveaway"];
+
+// Раунд 60: редактор реквизита внутри карточки — раньше разворот карточки
+// показывал пустое тело, «просмотр и редактирование» не работали.
+function CardEditor({ card, onReload }: { card: PaymentCard; onReload: () => void }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<PaymentCard>(card);
+
+  return (
+    <div className="premium-plan-editor">
+      <div className="premium-plan-field-grid">
+        <label className="premium-plan-field"><span>{t("payment.label")}</span>
+          <input value={draft.label} onChange={(event) => setDraft({ ...draft, label: event.target.value })} />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.cardNumber")}</span>
+          <input inputMode="numeric" value={draft.card_number} placeholder="4111 1111 1111 1111"
+            onChange={(event) => setDraft({ ...draft, card_number: event.target.value })} />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.expiryMonth")}</span>
+          <input inputMode="numeric" value={draft.expiry_month || ""}
+            onChange={(event) => {
+              const parsed = parseMinorInt(event.target.value);
+              setDraft({ ...draft, expiry_month: Number.isFinite(parsed) ? parsed : 0 });
+            }} />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.expiryYear")}</span>
+          <input inputMode="numeric" value={draft.expiry_year || ""}
+            onChange={(event) => {
+              const parsed = parseMinorInt(event.target.value);
+              setDraft({ ...draft, expiry_year: Number.isFinite(parsed) ? parsed : 0 });
+            }} />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.cvc")}</span>
+          <input value={draft.cvc ?? ""} onChange={(event) => setDraft({ ...draft, cvc: event.target.value })} />
+        </label>
+        <label className="gift-switch">
+          <input type="checkbox" checked={draft.enabled}
+            onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
+          <span className="gift-switch-track"><span /></span>
+          {draft.enabled ? t("common.enabled") : t("common.disabled")}
+        </label>
+      </div>
+      <footer className="premium-plan-footer">
+        <span className="premium-plan-meta">
+          <span>{t("premium.editPlan")}</span>
+          <strong>#{card.id}</strong>
+        </span>
+        <ActionButton compact tone="neutral" icon={<Save size={13} />} label={t("payment.save")}
+          path="/api/actions/payment-card-upsert"
+          disabled={!validCard(draft)}
+          payload={() => cardPayload(draft)}
+          onDone={onReload} />
+      </footer>
+    </div>
+  );
+}
 
 export function PaymentCardsBlock({ cards, onReload }: {
   cards: PaymentCard[];
@@ -239,6 +315,7 @@ export function PaymentCardsBlock({ cards, onReload }: {
                 path="/api/actions/payment-card-delete"
                 payload={() => ({ id: card.id })} onDone={onReload} />
             </summary>
+            <CardEditor card={card} onReload={onReload} />
           </details>
         ))}
         <details className="premium-plan-card" open={!cards.length}>
@@ -292,6 +369,125 @@ export function PaymentCardsBlock({ cards, onReload }: {
         </details>
       </div>
     </section>
+  );
+}
+
+// Раунд 60: редактор варианта покупки звёзд внутри карточки (просмотр и
+// редактирование): те же поля, что у формы добавления, включая делёжки
+// победителей; сохранение — stars-option-upsert.
+function OptionEditor({ option, onReload }: { option: StarsPurchaseOption; onReload: () => void }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<OptionDraft>(optionToDraft(option));
+
+  const starsValue = parseMinorInt(draft.stars);
+  const starsValid = Number.isFinite(starsValue) && starsValue > 0;
+  const winnersBroken = draft.kind === "giveaway" &&
+    draft.winners.some((winner) => optionDraftWinnerInvalid(draft, winner));
+
+  function applyStars(raw: string) {
+    const next = parseMinorInt(raw);
+    if (!Number.isFinite(next) || next <= 0) {
+      setDraft({ ...draft, stars: raw });
+      return;
+    }
+    const winners = draft.winners.map((winner) => {
+      const users = parseMinorInt(winner.users);
+      if (Number.isFinite(users) && users > 0 && next % users === 0) {
+        return { ...winner, perUser: String(next / users) };
+      }
+      return winner;
+    });
+    setDraft({ ...draft, stars: raw, winners });
+  }
+
+  return (
+    <div className="premium-plan-editor">
+      <div className="premium-plan-field-grid">
+        <label className="premium-plan-field"><span>{t("payment.kind")}</span>
+          <input value={t(`starsOptions.kind_${draft.kind}`)} disabled />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.stars")}</span>
+          <input inputMode="numeric" value={draft.stars} placeholder="1000"
+            onChange={(event) => applyStars(event.target.value)} />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.currency")}</span>
+          <input maxLength={3} value={draft.currency}
+            onChange={(event) => setDraft({ ...draft, currency: event.target.value.toUpperCase() })} />
+        </label>
+        <label className="premium-plan-field"><span>{t("payment.price")}</span>
+          <input inputMode="decimal" value={draft.amount} placeholder="9.99"
+            onChange={(event) => setDraft({ ...draft, amount: event.target.value })} />
+        </label>
+        {draft.kind === "giveaway" && (
+          <label className="premium-plan-field"><span>{t("payment.yearlyBoosts")}</span>
+            <input inputMode="numeric" value={draft.yearlyBoosts} placeholder="4"
+              onChange={(event) => setDraft({ ...draft, yearlyBoosts: event.target.value })} />
+          </label>
+        )}
+        {draft.kind === "giveaway" && draft.winners.map((winner, index) => (
+          <div className={`winner-split-row ${optionDraftWinnerInvalid(draft, winner) ? "winner-split-invalid" : ""}`} key={index}>
+            <span className="winner-split-label">{t("payment.winnerSplit", { index: index + 1 })}</span>
+            <input inputMode="numeric" value={winner.users} aria-label={t("payment.winnerUsers")} placeholder="2"
+              onChange={(event) => {
+                const next = [...draft.winners];
+                const users = parseMinorInt(event.target.value);
+                if (Number.isFinite(users) && users > 0 && starsValid && starsValue % users === 0) {
+                  next[index] = { users: event.target.value, perUser: String(starsValue / users) };
+                } else {
+                  next[index] = { ...winner, users: event.target.value };
+                }
+                setDraft({ ...draft, winners: next });
+              }} />
+            <input inputMode="numeric" value={winner.perUser} aria-label={t("payment.winnerStars")} placeholder="500"
+              onChange={(event) => {
+                const next = [...draft.winners];
+                next[index] = { ...winner, perUser: event.target.value };
+                setDraft({ ...draft, winners: next });
+              }} />
+            <button className="btn icon winner-split-remove" type="button"
+              aria-label={t("payment.removeSplit")}
+              title={t("payment.removeSplit")}
+              onClick={() => setDraft({ ...draft, winners: draft.winners.filter((_, at) => at !== index) })}>
+              <Trash2 size={13} />
+            </button>
+          </div>
+        ))}
+        {draft.kind === "giveaway" && (
+          <div className="winner-split-actions">
+            <button className="btn icon-text" type="button"
+              disabled={!starsValid}
+              onClick={() => {
+                const split = suggestedSplitForStars(starsValue, draft.winners.map((winner) => parseMinorInt(winner.users)));
+                setDraft({ ...draft, winners: [...draft.winners, split] });
+              }}>
+              <Plus size={13} /> {t("payment.addWinnerSplit")}
+            </button>
+            {winnersBroken && <small className="winner-split-hint">{t("payment.winnersHint")}</small>}
+          </div>
+        )}
+        <label className="premium-plan-field"><span>{t("premium.sortOrder")}</span>
+          <input inputMode="numeric" value={draft.sortOrder} placeholder="100"
+            onChange={(event) => setDraft({ ...draft, sortOrder: event.target.value })} />
+        </label>
+        <label className="gift-switch">
+          <input type="checkbox" checked={draft.enabled}
+            onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
+          <span className="gift-switch-track"><span /></span>
+          {draft.enabled ? t("common.enabled") : t("common.disabled")}
+        </label>
+      </div>
+      <footer className="premium-plan-footer">
+        <span className="premium-plan-meta">
+          <span>{t("premium.editPlan")}</span>
+          <strong><Settings2 size={12} /> v{draft.version}</strong>
+        </span>
+        <ActionButton compact tone="neutral" icon={<Save size={13} />} label={t("payment.save")}
+          path="/api/actions/stars-option-upsert"
+          disabled={!validOptionDraft(draft)}
+          payload={() => optionPayloadFromDraft(draft)}
+          onDone={onReload} />
+      </footer>
+    </div>
   );
 }
 
@@ -361,6 +557,7 @@ export function StarsOptionsBlock({ options, onReload }: {
                   payload={() => ({ kind: option.kind, stars: option.stars, currency: option.currency })}
                   onDone={onReload} />
               </summary>
+              <OptionEditor option={option} onReload={onReload} />
             </details>
           );
         })}

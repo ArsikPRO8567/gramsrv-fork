@@ -950,8 +950,12 @@ func Load() (Config, error) {
                         "TELESRV_STARGIFT_TON_PROCEEDS_PERMILLE"),
                 // Доля получателя платного сообщения в промилле (раунд 42);
                 // 0/вне диапазона → серверный дефолт 850 в stores.
+                // Раунд 60: основной ключ раунда 42 + алиас TELESRV_PAID_MESSAGES_
+                // COMMISSION_PERMILLE (упоминался в предыдущих итерациях раунда 60);
+                // оба задают долю получателя в промилле, приоритет у основного.
                 StarsPaidMessageCommissionPermille: envInt64Or("TELESRV_STARS_PAID_MESSAGE_COMMISSION_PERMILLE",
-                        domain.DefaultPaidMessageCommissionPermille),
+                        envInt64Or("TELESRV_PAID_MESSAGES_COMMISSION_PERMILLE",
+                                domain.DefaultPaidMessageCommissionPermille)),
                 // Эквивалентные цены рынка: StarsUnits звёзд = NanotonUnits нанотон
                 // (по умолчанию официальный курс 1457 звёзд = 18 TON).
                 StarGiftResellRateStars:     envInt64Or("TELESRV_STARGIFT_RESELL_RATE_STARS", 1457),

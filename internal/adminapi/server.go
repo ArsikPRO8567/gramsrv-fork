@@ -240,6 +240,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/set-color", s.authenticated(s.handleSetUserColor))
 	mux.HandleFunc("POST /v1/accounts/set-emoji-status", s.authenticated(s.handleSetUserEmojiStatus))
 	mux.HandleFunc("POST /v1/accounts/revoke-sessions", s.authenticated(s.handleRevokeSessions))
+	// Предоплаченные розыгрыши канала (раунд 60, prepaidGiveaway /
+	// prepaidStarsGiveaway): создание для конкретного канала и список.
+	mux.HandleFunc("POST /v1/channels/prepaid-giveaways/create", s.authenticated(s.handleCreatePrepaidGiveaway))
+	mux.HandleFunc("GET /v1/channels/prepaid-giveaways", s.authenticated(s.handleListPrepaidGiveaways))
 	mux.HandleFunc("POST /v1/channels/set-verified", s.authenticated(s.handleSetChannelVerified))
 	mux.HandleFunc("POST /v1/channels/set-flags", s.authenticated(s.handleSetChannelFlags))
 	mux.HandleFunc("POST /v1/channels/set-settings", s.authenticated(s.handleSetChannelSettings))
@@ -354,6 +358,49 @@ func (s *Server) handleSetAccountFrozen(w http.ResponseWriter, r *http.Request) 
 	}
 	result, err := s.svc.SetAccountFrozen(r.Context(), req)
 	writeCommandResult(w, result, err)
+}
+
+type prepaidGiveawayAdminService interface {
+	CreateChannelPrepaidGiveaway(ctx context.Context, req admin.CreatePrepaidGiveawayRequest) (domain.ChannelPrepaidGiveaway, error)
+	ListChannelPrepaidGiveaways(ctx context.Context, channelID int64) ([]domain.ChannelPrepaidGiveaway, error)
+}
+
+func (s *Server) handleCreatePrepaidGiveaway(w http.ResponseWriter, r *http.Request) {
+	var req admin.CreatePrepaidGiveawayRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	service, ok := s.svc.(prepaidGiveawayAdminService)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "prepaid giveaways are not configured")
+		return
+	}
+	giveaway, err := service.CreateChannelPrepaidGiveaway(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"giveaway": giveaway})
+}
+
+func (s *Server) handleListPrepaidGiveaways(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.URL.Query().Get("channel_id"))
+	channelID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || channelID <= 0 {
+		writeError(w, http.StatusBadRequest, "channel_id is required")
+		return
+	}
+	service, ok := s.svc.(prepaidGiveawayAdminService)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "prepaid giveaways are not configured")
+		return
+	}
+	items, err := service.ListChannelPrepaidGiveaways(r.Context(), channelID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"giveaways": items})
 }
 
 func (s *Server) handleGrantPremium(w http.ResponseWriter, r *http.Request) {

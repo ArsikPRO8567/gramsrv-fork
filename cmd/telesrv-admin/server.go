@@ -65,6 +65,11 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/accounts/{id}/avatar", s.requireAuthAPI(http.HandlerFunc(s.handleAccountAvatarAPI)))
 	mux.Handle("GET /api/channels", s.requireAuthAPI(http.HandlerFunc(s.handleChannelsAPI)))
 	mux.Handle("GET /api/channels/{id}", s.requireAuthAPI(http.HandlerFunc(s.handleChannelDetailAPI)))
+	// Раунд 60: предоплаченные розыгрыши канала (prepaidGiveaway /
+	// prepaidStarsGiveaway) — список и создание; запуск выполняют
+	// администраторы канала в клиенте (payments.launchPrepaidGiveaway).
+	mux.Handle("GET /api/channels/{id}/prepaid-giveaways", s.premiumManage(http.HandlerFunc(s.handlePrepaidGiveawaysAPI)))
+	mux.Handle("POST /api/actions/prepaid-giveaway-create", s.premiumManage(http.HandlerFunc(s.handleCreatePrepaidGiveawayAPI)))
 	mux.Handle("GET /api/channels/{id}/avatar", s.requireAuthAPI(http.HandlerFunc(s.handleChannelAvatarAPI)))
 	mux.Handle("GET /api/bots", s.requireAuthAPI(http.HandlerFunc(s.handleBotsAPI)))
 	mux.Handle("GET /api/broadcasts", s.requireAuthAPI(http.HandlerFunc(s.handleBroadcastsAPI)))

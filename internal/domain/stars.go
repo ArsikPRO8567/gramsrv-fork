@@ -107,6 +107,9 @@ type StarsPurchaseResult struct {
 	ChannelSend   SendChannelMessageResult
 	TransactionID string
 	Duplicate     bool
+	// PrepaidFormID — синтетическая форма предоплаченного запуска розыгрыша
+	// (раунд 60): stars_giveaways ссылается на неё по FK; 0 для обычных покупок.
+	PrepaidFormID int64
 }
 
 // StarsGiveawayInfo is the viewer-specific state of one durable launch card.
@@ -493,6 +496,9 @@ var (
 	ErrStarsPurchaseFormExpired = errors.New("stars: purchase form expired")
 	// ErrStarsGiftUnavailable covers a recipient that cannot receive the gift.
 	ErrStarsGiftUnavailable = errors.New("stars: gift unavailable")
+	// ErrPaidMessagesNothingToRefund — платные сообщения приватных чатов:
+	// возврат нечем (нет неотменённой выручки или она вне баланса получателя).
+	ErrPaidMessagesNothingToRefund = errors.New("stars: paid messages nothing to refund")
 )
 
 // StarsPaymentRequiredError reports the minimum paid-message authorization the

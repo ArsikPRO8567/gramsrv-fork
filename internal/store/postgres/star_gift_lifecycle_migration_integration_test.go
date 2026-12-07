@@ -18,8 +18,9 @@ func TestStarGiftLifecycleMigrationsApply(t *testing.T) {
         // messageActionStarGift). Обновляется вместе с каждой новой миграцией.
         // Раунд 56: 0205 — популярные боты (bots.getPopularAppBots).
         // Раунд 59: 0209 — kind='premium_giveaway' в shape-констрейнтах
-        // stars_purchase_forms / stars_purchase_commands.
-        if status.Dirty || status.Empty || status.Version != 209 {
-                t.Fatalf("migration status = %+v, want clean version 209", status)
+        // stars_purchase_forms / stars_purchase_commands. Раунд 60: 0210 —
+        // channel_prepaid_giveaways (предоплаченные розыгрыши канала).
+        if status.Dirty || status.Empty || status.Version != 210 {
+                t.Fatalf("migration status = %+v, want clean version 210", status)
         }
 }

@@ -1234,6 +1234,10 @@ type StarsService interface {
 	// PaidMessagesRevenue — непогашенная сумма платежей payer'а за сообщения
 	// в адрес peer'а (account.getPaidMessagesRevenue).
 	PaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error)
+	// RefundablePaidMessagesRevenue — сумма, доступная к возврату получателем
+	// (раунд 60): ограничена балансом и кратна целым сообщениям; именно её
+	// показывает клиент в диалоге «Вернуть N звёзд».
+	RefundablePaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error)
 }
 
 // PremiumService is the domain-only boundary for catalog reads, payment form

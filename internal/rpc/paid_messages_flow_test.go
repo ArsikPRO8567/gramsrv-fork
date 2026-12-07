@@ -131,8 +131,24 @@ func TestPaidMessagesChargeFlow(t *testing.T) {
         if err != nil {
                 t.Fatalf("get revenue: %v", err)
         }
+        // Раунд 60: revenue — сумма, доступная к возврату (ограничена балансом
+        // получателя и кратна целым сообщениям). Баланс Bob'а 8 (850‰) не
+        // покрывает целое сообщение (10) — доступно 0.
+        if revenue.StarsAmount != 0 {
+                t.Fatalf("revenue = %d, want 0 (balance 8 < whole message 10)", revenue.StarsAmount)
+        }
+        // Достаточный баланс открывает возврат целого сообщения.
+        if _, err := stars.Credit(context.Background(), bob.ID, 2, domain.StarsReasonAdjust, domain.Peer{}, 0, "", ""); err != nil {
+                t.Fatalf("top up bob: %v", err)
+        }
+        revenue, err = r.onAccountGetPaidMessagesRevenue(WithUserID(ctx, bob.ID), &tg.AccountGetPaidMessagesRevenueRequest{
+                UserID: &tg.InputUser{UserID: alice.ID, AccessHash: alice.AccessHash},
+        })
+        if err != nil {
+                t.Fatalf("get revenue after top up: %v", err)
+        }
         if revenue.StarsAmount != 10 {
-                t.Fatalf("revenue = %d, want 10 (брутто потраченное)", revenue.StarsAmount)
+                t.Fatalf("revenue = %d, want 10 (one whole charged message)", revenue.StarsAmount)
         }
 
         // Недостаток звёзд: опустим баланс Alice ниже ставки через вычитание
@@ -167,7 +183,9 @@ func TestPaidMessagesChargeFlow(t *testing.T) {
         if got, want := paidFlowBalance(t, stars, alice.ID), int64(domain.DefaultStarsStartingGrant-10); got != want {
                 t.Fatalf("alice balance after second charge = %d, want %d", got, want)
         }
-        if got, want := paidFlowBalance(t, stars, bob.ID), int64(2*(10*850/1000)); got != want {
+        // +2 — доливка из блока refundable-выручки выше (баланс Bob'а доводился
+        // до целого сообщения). Вторая плата: 10*850/1000 = 8 нетто.
+        if got, want := paidFlowBalance(t, stars, bob.ID), int64(2+2*(10*850/1000)); got != want {
                 t.Fatalf("bob balance after second charge = %d, want %d", got, want)
         }
 
@@ -188,9 +206,12 @@ func TestPaidMessagesChargeFlow(t *testing.T) {
                 t.Fatalf("carol balance after free send = %d, want unchanged %d (стартовый грант ленивый)", got, carolBefore)
         }
 
-        // Возврат: Bob нажимает «Не брать плату» с refund_charged — Alice получает
-        // все потраченные на Bob'а звёзды (20 за два сообщения), Bob теряет свою
-        // нетто-выручку (16). В чате появляется сервисное сообщение о возврате.
+        // Возврат (раунд 60): Bob нажимает «Не брать плату» с refund_charged.
+        // Сумма возврата ограничена балансом получателя и кратна целым
+        // сообщениям: потрачено 20 (по 10), на балансе Bob'а 18 (16 нетто +
+        // 2 доливка из блока refundable) — возвращается ОДНО целое сообщение
+        // (10), Bob платит из баланса ровно 10 (18 → 8). Старые проводки не
+        // изменяются; в чате появляется сервисное сообщение о возврате.
         ok, err := r.onAccountToggleNoPaidMessagesException(WithUserID(ctx, bob.ID), &tg.AccountToggleNoPaidMessagesExceptionRequest{
                 RefundCharged: true,
                 UserID:        &tg.InputUser{UserID: alice.ID, AccessHash: alice.AccessHash},
@@ -198,20 +219,20 @@ func TestPaidMessagesChargeFlow(t *testing.T) {
         if err != nil || !ok {
                 t.Fatalf("toggle exception: ok=%v err=%v", ok, err)
         }
-        if got, want := paidFlowBalance(t, stars, alice.ID), domain.DefaultStarsStartingGrant+int64(10); got != want {
-                t.Fatalf("alice balance after refund = %d, want %d (грант восстановлен после дрена, -10 за второе сообщение, +20 возврат)", got, want)
+        if got, want := paidFlowBalance(t, stars, alice.ID), int64(domain.DefaultStarsStartingGrant); got != want {
+                t.Fatalf("alice balance after refund = %d, want %d (грант после дрена, -10 за второе сообщение, +10 возврат)", got, want)
         }
-        if got, want := paidFlowBalance(t, stars, bob.ID), int64(0); got != want {
-                t.Fatalf("bob balance after claw back = %d, want %d", got, want)
+        if got, want := paidFlowBalance(t, stars, bob.ID), int64(18-10); got != want {
+                t.Fatalf("bob balance after refund = %d, want %d (18 минус одно целое сообщение)", got, want)
         }
-        assertPaidMessagesRefundedServiceMessage(t, r, bob.ID, alice.ID, 2, 20)
+        assertPaidMessagesRefundedServiceMessage(t, r, bob.ID, alice.ID, 1, 10)
 
         // После снятия платы отправка Alice бесплатна (исключение).
         if err := paidFlowSend(t, r, ctx, alice, bob, 9009, 0); err != nil {
                 t.Fatalf("exempt send after refund: %v", err)
         }
-        if got := paidFlowBalance(t, stars, alice.ID); got != domain.DefaultStarsStartingGrant+int64(10) {
-                t.Fatalf("alice balance after free send = %d, want %d", got, domain.DefaultStarsStartingGrant+10)
+        if got := paidFlowBalance(t, stars, alice.ID); got != int64(domain.DefaultStarsStartingGrant) {
+                t.Fatalf("alice balance after free send = %d, want %d", got, domain.DefaultStarsStartingGrant)
         }
 
         // Повторный вызов ничего не возвращает (защита от двойного возврата).
@@ -221,8 +242,11 @@ func TestPaidMessagesChargeFlow(t *testing.T) {
         }); err != nil {
                 t.Fatalf("second toggle: %v", err)
         }
-        if got := paidFlowBalance(t, stars, alice.ID); got != domain.DefaultStarsStartingGrant+int64(10) {
-                t.Fatalf("alice balance after second toggle = %d, want unchanged %d", got, domain.DefaultStarsStartingGrant+10)
+        // Раунд 60: повторный возврат пуст — остаток выручки (10) не покрывается
+        // балансом Bob'а (8 < целого сообщения 10), к тому же Alice уже в
+        // исключениях.
+        if got := paidFlowBalance(t, stars, alice.ID); got != int64(domain.DefaultStarsStartingGrant) {
+                t.Fatalf("alice balance after second toggle = %d, want unchanged %d", got, domain.DefaultStarsStartingGrant)
         }
         revenue, err = r.onAccountGetPaidMessagesRevenue(WithUserID(ctx, bob.ID), &tg.AccountGetPaidMessagesRevenueRequest{
                 UserID: &tg.InputUser{UserID: alice.ID, AccessHash: alice.AccessHash},

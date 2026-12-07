@@ -111,15 +111,18 @@ const replyLockStripes = 256
 
 // Service 提供 bot 账号业务。
 type Service struct {
-	users      store.UserStore
-	bots       store.BotStore
-	messages   store.MessageStore
-	blocker    blockChecker
-	channels   publicChannelUsernameResolver
-	stickers   stickerSetCreator
-	installer  userStickerSetInstaller
-	aiChat     aiChatGenerator
-	premium    premiumStorefront
+	users     store.UserStore
+	bots      store.BotStore
+	messages  store.MessageStore
+	blocker   blockChecker
+	channels  publicChannelUsernameResolver
+	stickers  stickerSetCreator
+	installer userStickerSetInstaller
+	aiChat    aiChatGenerator
+	premium   premiumStorefront
+	// giftCodes — выпуск гифткодов /premium … is_giftcode (раунд 60);
+	// реализация — postgres.GiftCodesStore (необязательная зависимость).
+	giftCodes  premiumGiftCodeIssuer
 	gifCatalog interface {
 		ListGifCatalog(context.Context, bool) ([]domain.GifCatalogEntry, error)
 		GetDocuments(context.Context, []int64) ([]domain.Document, error)
@@ -386,6 +389,13 @@ func (s *Service) SetAIChatGenerator(g aiChatGenerator) {
 func (s *Service) SetPremium(p premiumStorefront) {
 	if s != nil && p != nil {
 		s.premium = p
+	}
+}
+
+// SetGiftCodes injects the gift-code issuer (раунд 60, /premium … is_giftcode).
+func (s *Service) SetGiftCodes(g premiumGiftCodeIssuer) {
+	if s != nil && g != nil {
+		s.giftCodes = g
 	}
 }
 

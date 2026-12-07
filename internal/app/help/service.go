@@ -93,6 +93,11 @@ type Service struct {
         resaleMaxTonNanoton      int64
         resaleStarsCommission    int
         resaleTonCommissionPermille int
+        // paidMessagesCommissionPermille (раунд 60): доля получателя платных
+        // сообщений; официальный ключ app config
+        // stars_paid_message_commission_permille («received = paid*value/1000»).
+        paidMessagesCommissionSet      bool
+        paidMessagesCommissionPermille int
 
         appConfigOnce  sync.Once
         appConfigCache domain.AppConfig
@@ -127,6 +132,16 @@ func WithMapboxToken(token string) Option {
 // (комиссия маркета = 1000 - доля; см. раунд 23 — ключи клиента читают долю).
 // Границы со значением 0 не выдаются — клиент оставляет собственный дефолт,
 // сервер такую границу тоже не проверяет (согласованная семантика).
+// WithPaidMessagesCommission публикует долю получателя платных сообщений
+// (раунд 60) в app config ключ stars_paid_message_commission_permille
+// (официальная семантика: received = paid * value / 1000).
+func WithPaidMessagesCommission(permille int) Option {
+	return func(s *Service) {
+		s.paidMessagesCommissionSet = true
+		s.paidMessagesCommissionPermille = permille
+	}
+}
+
 func WithStarGiftResaleLimits(minStars, maxStars, minTonNanoton, maxTonNanoton int64,
         starsCommissionPermille, tonCommissionPermille int) Option {
         return func(s *Service) {
@@ -149,6 +164,8 @@ type resaleLimits struct {
         maxTon         int64
         starsCommission int
         tonCommission   int
+        paidMessagesCommissionSet bool
+        paidMessagesCommission    int
 }
 
 func (s *Service) resaleLimitsSnapshot() resaleLimits {
@@ -157,7 +174,8 @@ func (s *Service) resaleLimitsSnapshot() resaleLimits {
         }
         return resaleLimits{set: true, minStars: s.resaleMinStars, maxStars: s.resaleMaxStars,
                 minTon: s.resaleMinTonNanoton, maxTon: s.resaleMaxTonNanoton,
-                starsCommission: s.resaleStarsCommission, tonCommission: s.resaleTonCommissionPermille}
+                starsCommission: s.resaleStarsCommission, tonCommission: s.resaleTonCommissionPermille,
+                paidMessagesCommissionSet: s.paidMessagesCommissionSet, paidMessagesCommission: s.paidMessagesCommissionPermille}
 }
 
 // applyResaleLimitsOverlay вливает серверные лимиты рынка в базовый app config
@@ -198,6 +216,12 @@ func applyResaleLimitsOverlay(cfg domain.AppConfig, limits resaleLimits) domain.
         }
         if limits.tonCommission >= 0 && limits.tonCommission <= 1000 {
                 set("ton_stargift_resale_commission_permille", limits.tonCommission)
+                // Раунд 60: доля получателя платных сообщений — официальный
+                // ключ app config stars_paid_message_commission_permille
+                // («received = paid*value/1000»), источник — .env.
+                if limits.paidMessagesCommissionSet && limits.paidMessagesCommission >= 0 && limits.paidMessagesCommission <= 1000 {
+                        set("stars_paid_message_commission_permille", limits.paidMessagesCommission)
+                }
         }
         body, err := json.Marshal(values)
         if err != nil {

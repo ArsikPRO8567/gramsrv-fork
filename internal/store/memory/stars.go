@@ -257,75 +257,111 @@ func (s *StarsStore) appendTxnFlags(st *starsState, userID, amount int64, reason
 	st.txns = append(st.txns, txn)
 }
 
-// RefundPaidMessages гасит непогашенные проводки платных сообщений payer'а в
-// пользу owner'а (memory-зеркало postgres-семантики): брутто возвращается
-// плательщику, полученная выручка удерживается с клампом к остатку, исходные
-// проводки помечаются refunded=true (защита от повторного возврата).
+// RefundPaidMessages возвращает плательщику звёзды за ещё не возвращённые
+// платные сообщения (memory-зеркало postgres-семантики раунда 60): сумма
+// ограничена нетто-остатком платежей и балансом получателя, кратна целым
+// проводкам платежа; исходные проводки НЕ изменяются — возврат создаёт новые
+// парные записи (refunded=true) у обеих сторон.
 func (s *StarsStore) RefundPaidMessages(_ context.Context, ownerUserID, payerUserID int64, date int) (domain.PaidMessagesRefund, error) {
 	if ownerUserID == 0 || payerUserID == 0 || ownerUserID == payerUserID {
 		return domain.PaidMessagesRefund{}, domain.ErrStarsInvalidAmount
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	refund, charges := refundablePaidMessagesMemory(s, ownerUserID, payerUserID)
+	if refund <= 0 {
+		return domain.PaidMessagesRefund{}, nil
+	}
+	owner := s.states[ownerUserID]
+	if owner != nil {
+		owner.balance -= refund
+		s.appendTxnFlags(owner, ownerUserID, -refund, domain.StarsReasonPaidMessage,
+			domain.Peer{Type: domain.PeerTypeUser, ID: payerUserID}, date, "", "",
+			domain.StarsLedgerFlags{Refunded: true})
+	}
+	payer := s.states[payerUserID]
+	if payer == nil {
+		payer = &starsState{balance: 0}
+		s.states[payerUserID] = payer
+	}
+	payer.balance += refund
+	s.appendTxnFlags(payer, payerUserID, refund, domain.StarsReasonPaidMessage,
+		domain.Peer{Type: domain.PeerTypeUser, ID: ownerUserID}, date, "", "",
+		domain.StarsLedgerFlags{Refunded: true})
+	return domain.PaidMessagesRefund{Refunded: refund, ClawedBack: refund, Charges: charges}, nil
+}
+
+// refundablePaidMessagesMemory — сумма, доступная к возврату: нетто-остаток
+// платежей payer'а (минус уже сделанные возвратные проводки refunded=true),
+// не больше баланса получателя и кратный целым проводкам платежа.
+// Вызывается под s.mu.
+func refundablePaidMessagesMemory(s *StarsStore, ownerUserID, payerUserID int64) (int64, int) {
 	payer := s.states[payerUserID]
 	var gross int64
-	var charges int
+	entries := make([]int64, 0, 8)
 	if payer != nil {
-		for _, t := range payer.txns {
+		for _, t := range payer.txns { // txns в порядке добавления — старые первыми
 			if t.Reason == domain.StarsReasonPaidMessage && t.Amount < 0 &&
-				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == ownerUserID && !t.Refunded {
+				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == ownerUserID {
 				gross += -t.Amount
-				charges++
+				entries = append(entries, -t.Amount)
 			}
 		}
 	}
 	if gross <= 0 {
-		return domain.PaidMessagesRefund{}, nil
+		return 0, 0
 	}
-	var received int64
-	if owner := s.states[ownerUserID]; owner != nil {
-		for _, t := range owner.txns {
-			if t.Reason == domain.StarsReasonPaidMessage && t.Amount > 0 &&
-				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == payerUserID && !t.Refunded {
-				received += t.Amount
-			}
-		}
-	}
-	for i := range payer.txns {
-		t := &payer.txns[i]
-		if t.Reason == domain.StarsReasonPaidMessage && t.Amount < 0 &&
-			t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == ownerUserID && !t.Refunded {
-			t.Refunded = true
-		}
-	}
+	var prior int64
 	if payer != nil {
-		payer.balance += gross
-		s.appendTxnFlags(payer, payerUserID, gross, domain.StarsReasonPaidMessage,
-			domain.Peer{Type: domain.PeerTypeUser, ID: ownerUserID}, date, "", "",
-			domain.StarsLedgerFlags{Refunded: true})
-	}
-	claw := int64(0)
-	if received > 0 {
-		for i := range s.states[ownerUserID].txns {
-			t := &s.states[ownerUserID].txns[i]
-			if t.Reason == domain.StarsReasonPaidMessage && t.Amount > 0 &&
-				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == payerUserID && !t.Refunded {
-				t.Refunded = true
+		for _, t := range payer.txns {
+			if t.Reason == domain.StarsReasonPaidMessage && t.Amount > 0 && t.Refunded &&
+				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == ownerUserID {
+				prior += t.Amount
 			}
 		}
-		owner := s.states[ownerUserID]
-		claw = received
-		if owner != nil && owner.balance < claw {
-			claw = owner.balance
-		}
-		if owner != nil && claw > 0 {
-			owner.balance -= claw
-			s.appendTxnFlags(owner, ownerUserID, -claw, domain.StarsReasonPaidMessage,
-				domain.Peer{Type: domain.PeerTypeUser, ID: payerUserID}, date, "", "",
-				domain.StarsLedgerFlags{Refunded: true})
-		}
 	}
-	return domain.PaidMessagesRefund{Refunded: gross, ClawedBack: claw, Charges: charges}, nil
+	unrefunded := gross - prior
+	if unrefunded <= 0 {
+		return 0, 0
+	}
+	var balance int64
+	if owner := s.states[ownerUserID]; owner != nil {
+		balance = owner.balance
+	}
+	cap := unrefunded
+	if balance < cap {
+		cap = balance
+	}
+	if cap <= 0 {
+		return 0, 0
+	}
+	var refund int64
+	count := 0
+	consumed := int64(0)
+	for _, entry := range entries {
+		if consumed < prior {
+			consumed += entry
+			continue
+		}
+		if refund+entry > cap {
+			break
+		}
+		refund += entry
+		count++
+	}
+	return refund, count
+}
+
+// RefundablePaidMessagesRevenue возвращает сумму, доступную к возврату
+// получателем (memory-зеркало postgres-семантики раунда 60).
+func (s *StarsStore) RefundablePaidMessagesRevenue(_ context.Context, ownerUserID, payerUserID int64) (int64, error) {
+	if ownerUserID == 0 || payerUserID == 0 || ownerUserID == payerUserID {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refund, _ := refundablePaidMessagesMemory(s, ownerUserID, payerUserID)
+	return refund, nil
 }
 
 // PaidMessagesRevenue возвращает непогашенную сумму платежей payer'а за

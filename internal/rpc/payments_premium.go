@@ -163,15 +163,13 @@ func (r *Router) premiumPaymentForm(
 	}
 	// Раунд 57: нативный ввод карты — как в fiatStarsPaymentForm (форма
 	// без полей ввода не позволяла оплатить подписку в валюте).
-	// Раунд 59: URL веб-страницы больше не нужен — клиент показывает
-	// встроенную форму ввода карты при native_provider="smartglocal"
-	// с tokenize_url на собственный эндпоинт; страна/индекс отключены.
+	// Раунд 60: сервер сам выступает платёжным сервером — форма без
+	// native_provider/tokenize_url, клиент шлёт реквизиты по MTProto
+	// (sendPaymentForm/inputPaymentCredentials), сервер валидирует карту
+	// сам. Путь smartglocal раунда 59 убран: клиент не всегда имел
+	// HTTPS-доступ к публичному корню токенизации.
 	out.SetCanSaveCredentials(true)
 	out.SetPasswordMissing(true)
-	out.SetNativeProvider("smartglocal")
-	if params := r.paymentCardNativeParams(); params != "" {
-		out.SetNativeParams(tg.DataJSON{Data: params})
-	}
 	return out, nil
 }
 

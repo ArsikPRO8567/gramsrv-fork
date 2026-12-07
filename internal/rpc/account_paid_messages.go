@@ -225,7 +225,12 @@ func (r *Router) onAccountGetPaidMessagesRevenue(ctx context.Context, req *tg.Ac
         if r.deps.Stars == nil {
                 return &tg.AccountPaidMessagesRevenue{StarsAmount: 0}, nil
         }
-        total, err := r.deps.Stars.PaidMessagesRevenue(ctx, target.ID, peer)
+        // Раунд 60: для приватных чатов возвращаем сумму, доступную к возврату
+        // (ограничена балансом получателя, кратна целым сообщениям) — клиент
+        // показывает её в диалоге «Вернуть N звёзд» и списывает ровно её при
+        // account.toggleNoPaidMessagesException(refund_charged=true). Для
+        // monoforum (parent_peer) остаётся брутто-выручка.
+        total, err := r.deps.Stars.RefundablePaidMessagesRevenue(ctx, target.ID, peer)
         if err != nil {
                 return nil, starsErr(err)
         }

@@ -11,6 +11,7 @@ import type {
   ServiceAccountRow,
         GifCatalogListResponse,
   PaymentCardsResponse,
+  PrepaidGiveawaysResponse,
   StarsOptionsResponse,
   BotVerificationCountsResponse,
   BotVerifierListResponse,
@@ -191,6 +192,9 @@ export const api = {
   premiumPlans: () => request<PremiumPlansResponse>("/api/premium/plans"),
   serviceAccounts: () => request<{ rows: ServiceAccountRow[] }>("/api/service-accounts"),
   paymentCards: () => request<PaymentCardsResponse>("/api/payments/cards"),
+  // Раунд 60: предоплаченные розыгрыши канала.
+  prepaidGiveaways: (channelID: number) =>
+    request<PrepaidGiveawaysResponse>(`/api/channels/${channelID}/prepaid-giveaways`),
   starsOptions: () => request<StarsOptionsResponse>("/api/stars/options"),
   collectibleUsernames: (params: URLSearchParams) =>
     request<CollectibleUsernameListResponse>(`/api/collectible-usernames?${params.toString()}`),

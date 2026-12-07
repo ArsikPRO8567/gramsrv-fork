@@ -1094,6 +1094,8 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("sync Premium plans: %w", err)
 	}
 	botsService.SetPremium(premiumService)
+	// Раунд 60: выпуск гифткодов для /premium <месяцы> is_giftcode.
+	botsService.SetGiftCodes(postgres.NewGiftCodesStore(pool))
 	starGiftStore := postgres.NewStarGiftStore(pool)
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
 		TransferStars: cfg.StarGiftTransferStars, DropOriginalDetailsStars: cfg.StarGiftDropOriginalDetailsStars,

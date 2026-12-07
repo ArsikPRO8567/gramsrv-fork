@@ -2,6 +2,8 @@ package bots
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,7 +14,7 @@ import (
 
 const premiumBotHelpText = `Покупка Telegram Premium за Stars.
 
-/premium - доступные тарифы
+/premium [месяцы] [is_giftcode] - тарифы; с is_giftcode выдаётся гифткод
 /gift - подарить Premium другому пользователю
 /status - проверить срок действия Premium
 /history - последние покупки и подарки
@@ -24,7 +26,7 @@ const premiumBotHelpText = `Покупка Telegram Premium за Stars.
 
 const premiumBotHelpTextEN = `Buy Telegram Premium with Stars.
 
-/premium - available plans
+/premium <months> [is_giftcode] - plans; with is_giftcode issues a gift code
 /gift - gift Premium to another user
 /status - check your Premium expiry
 /history - recent purchases and gifts
@@ -139,7 +141,16 @@ func (s *Service) handlePremium(ctx context.Context, userID int64, body string, 
 			return s.premiumBotHome(locale.text("Добро пожаловать в магазин Premium.", "Welcome to the Premium store."), locale)
 		}
 	case "premium", "buy":
-		if months, err := strconv.Atoi(argument); err == nil && months > 0 {
+		months, isGiftCode := premiumBotBuyArguments(argument)
+		if isGiftCode {
+			if months > 0 {
+				return s.premiumBotGiftCode(ctx, userID, months, locale)
+			}
+			return botReply{Text: locale.text(
+				"Укажите срок подписки: /premium <месяцы> is_giftcode (например, /premium 6 is_giftcode).",
+				"Specify the plan: /premium <months> is_giftcode (e.g. /premium 6 is_giftcode).")}
+		}
+		if months > 0 {
 			return s.premiumBotInvoice(ctx, userID, months, locale)
 		}
 		return s.premiumBotPlans(ctx, locale.text("Выберите тариф Premium:", "Choose a Premium plan:"), locale)
@@ -171,6 +182,90 @@ func premiumBotCommand(body string) (command, argument string) {
 		argument = strings.Join(fields[1:], " ")
 	}
 	return strings.ToLower(head), argument
+}
+
+// premiumBotBuyArguments разбирает аргументы /premium: `<месяцы>` или
+// `<месяцы> is_giftcode` (флаг допустим в любом порядке; регистр не важен).
+// is_giftcode выдаёт гифткод сервисным сообщением messageActionGiftCode
+// вместо немедленного счёта: получатель активирует его сам через
+// payments.applyGiftCode или передаёт другому пользователю (t.me/giftcode).
+func premiumBotBuyArguments(argument string) (months int, isGiftCode bool) {
+	fields := strings.Fields(strings.ToLower(argument))
+	rest := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if field == "is_giftcode" {
+			isGiftCode = true
+			continue
+		}
+		rest = append(rest, field)
+	}
+	if len(rest) == 1 {
+		parsed, err := strconv.Atoi(rest[0])
+		if err == nil && parsed > 0 {
+			months = parsed
+		}
+	}
+	return months, isGiftCode
+}
+
+// premiumGiftCodeIssuer — выпуск гифткодов в gift_codes (раунд 56):
+// удовлетворяется postgres.GiftCodesStore; nil — гифткоды недоступны.
+type premiumGiftCodeIssuer interface {
+	CreateGiftCode(ctx context.Context, code domain.GiftCode) (domain.GiftCode, error)
+}
+
+// newPremiumGiftCodeSlug — 32 hex-символа, как NewGiftCodeSlug в postgres.
+func newPremiumGiftCodeSlug() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := cryptorand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// premiumBotGiftCode выпускает гифткод на выбранный тариф и отправляет
+// сервисное сообщение messageActionGiftCode с slug. Цвет стикера подарка
+// клиент определяет по сроку (days/30): 1-5 месяцев — зелёный, 6-11 —
+// синий, 12+ — красный; days берутся из плана (или months*30), поэтому
+// цвета всегда соответствуют сроку. Активация — payments.applyGiftCode,
+// проверка статуса — payments.checkGiftCode; код можно передать другому
+// пользователю через t.me/giftcode/<slug>.
+func (s *Service) premiumBotGiftCode(ctx context.Context, userID int64, months int, locale premiumBotLocale) botReply {
+	if s.giftCodes == nil {
+		return botReply{Text: locale.text("Гифткоды временно недоступны.", "Gift codes are temporarily unavailable.")}
+	}
+	plan, err := s.premium.Plan(ctx, months)
+	if err != nil || !plan.Valid() || !plan.Enabled {
+		return s.premiumBotPlans(ctx, locale.text(
+			"Этот тариф больше недоступен. Выберите актуальный тариф:",
+			"This plan is no longer available. Choose a current plan:"), locale)
+	}
+	slug, err := newPremiumGiftCodeSlug()
+	if err != nil {
+		return botReply{Text: locale.text("Не удалось выпустить гифткод. Попробуйте позже.", "Failed to issue the gift code. Try again later.")}
+	}
+	days := plan.DurationDays
+	if days <= 0 {
+		days = months * 30
+	}
+	code, err := s.giftCodes.CreateGiftCode(ctx, domain.GiftCode{
+		Slug: slug, CreatorUserID: userID,
+		Months: months, Days: days,
+		Source: domain.GiftCodeSourceCommand, Status: domain.GiftCodeStatusActive,
+	})
+	if err != nil {
+		return botReply{Text: locale.text("Не удалось выпустить гифткод. Попробуйте позже.", "Failed to issue the gift code. Try again later.")}
+	}
+	// Сервисное сообщение с гифткодом: клиент рисует подарок-стикер
+	// (цвет по months) и кнопку активации t.me/giftcode/<slug>.
+	s.sendServiceBotReply(ctx, s.premium.BotUserID(), userID, botReply{
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+			ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftCode,
+				GiftCode: &domain.MessageGiftCodeAction{Days: code.Days, Slug: code.Slug}}},
+	})
+	return botReply{Text: locale.text(
+		fmt.Sprintf("Гифткод Telegram Premium на %s выпущен.\nАктивируйте его в Premium-разделе или передайте другому пользователю: https://t.me/giftcode/%s (проверка статуса — payments.checkGiftCode, активация — payments.applyGiftCode).", plan.Label, code.Slug),
+		fmt.Sprintf("Telegram Premium gift code for %s issued.\nActivate it in the Premium section or pass it to another user: https://t.me/giftcode/%s (status check — payments.checkGiftCode, activation — payments.applyGiftCode).", plan.Label, code.Slug))}
 }
 
 func (s *Service) premiumBotHome(text string, locales ...premiumBotLocale) botReply {

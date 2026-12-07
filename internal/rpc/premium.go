@@ -43,7 +43,11 @@ func (r *Router) onPremiumGetBoostsStatus(ctx context.Context, peer tg.InputPeer
 	if err != nil {
 		return nil, premiumBoostErr(err)
 	}
-	return tgPremiumBoostsStatus(view.Channel.ID, status, r.cfg.PublicBaseURL), nil
+	out := tgPremiumBoostsStatus(view.Channel.ID, status, r.cfg.PublicBaseURL)
+	// Раунд 60: предоплаченные розыгрыши канала — клиент показывает их в
+	// настройках розыгрыша и позволяет админу запустить launchPrepaidGiveaway.
+	r.onPremiumBoostsStatusPrepaid(ctx, userID, view.Channel.ID, out)
+	return out, nil
 }
 
 func (r *Router) onPremiumGetBoostsList(ctx context.Context, req *tg.PremiumGetBoostsListRequest) (*tg.PremiumBoostsList, error) {
