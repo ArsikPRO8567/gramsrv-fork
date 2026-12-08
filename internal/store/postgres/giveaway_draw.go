@@ -534,7 +534,7 @@ func (s *StarsPurchaseStore) completePremiumGiveaway(ctx context.Context, g prem
                         Kind: domain.MessageServiceActionGiftCode,
                         GiftCode: &domain.MessageGiftCodeAction{
                                 ViaGiveaway: true, BoostPeer: channelPeer,
-                                Days: days, Slug: created.Slug, Message: g.PrizeDescription,
+                                Days: domain.PremiumGiftStickerDays(months), Slug: created.Slug, Message: g.PrizeDescription,
                         },
                 }}
                 sendReq := domain.SendPrivateTextRequest{
@@ -562,7 +562,7 @@ func (s *StarsPurchaseStore) completePremiumGiveaway(ctx context.Context, g prem
                         Kind: domain.MessageServiceActionGiftCode,
                         GiftCode: &domain.MessageGiftCodeAction{
                                 ViaGiveaway: true, Unclaimed: true, BoostPeer: channelPeer,
-                                Days: days, Slug: created.Slug, Message: g.PrizeDescription,
+                                Days: domain.PremiumGiftStickerDays(months), Slug: created.Slug, Message: g.PrizeDescription,
                         },
                 }}
                 sendReq := domain.SendPrivateTextRequest{

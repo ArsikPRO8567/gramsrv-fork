@@ -32,43 +32,54 @@ func TestPremiumGiftStickerMonths(t *testing.T) {
         }
 }
 
-// TestParsePremiumCommandArgs locks the documented command syntax:
-// /premium {months} {recipient} {sender} [is_giftcode: true|false].
-func TestParsePremiumCommandArgs(t *testing.T) {
-        args, err := parsePremiumCommandArgs("/premium 9 @alice @bob true")
-        if err != nil {
-                t.Fatalf("valid command rejected: %v", err)
+// TestParseServiceAccountRound60Syntax locks the round-60/61 premium command
+// additions to the 777000 command surface: is_giftcode flag and @username
+// references. The base syntax tests live in service_account_commands_test.go.
+func TestParseServiceAccountRound60Syntax(t *testing.T) {
+        // Полный синтаксис premium с is_giftcode (раунд 60).
+        cmd, ok := parseServiceAccountCommand("/premium 9 @alice @bob true")
+        if !ok {
+                t.Fatalf("full /premium syntax must parse")
         }
-        if args.months != 9 || args.recipient != "@alice" || args.sender != "@bob" || !args.isGiftcode {
-                t.Fatalf("unexpected args: %+v", args)
+        if cmd.Months != 9 || cmd.Recipient.Username != "alice" || cmd.Sender.Username != "bob" || !cmd.IsGiftcode {
+                t.Fatalf("unexpected /premium args: %+v", cmd)
         }
-        args, err = parsePremiumCommandArgs("/premium 3 alice bob")
-        if err != nil {
-                t.Fatalf("command without is_giftcode rejected: %v", err)
+        // Легаси-синтаксис раунда 55 (user: refs, без is_giftcode).
+        cmd, ok = parseServiceAccountCommand("/premium 3 user:100100 user:111222")
+        if !ok {
+                t.Fatalf("legacy user: refs must parse")
         }
-        if args.isGiftcode {
-                t.Fatalf("is_giftcode must default to false")
+        if cmd.Months != 3 || cmd.Recipient.Peer.ID != 100100 || cmd.Sender.Peer.ID != 111222 || cmd.IsGiftcode {
+                t.Fatalf("unexpected legacy /premium args: %+v", cmd)
         }
-        if _, err := parsePremiumCommandArgs("/premium 3 alice"); err == nil {
-                t.Fatalf("missing sender must be rejected")
+        // is_giftcode вместо sender (sender = 777000).
+        cmd, ok = parseServiceAccountCommand("/premium 3 user:100100 true")
+        if !ok || !cmd.IsGiftcode || cmd.Sender.Peer.ID != 0 {
+                t.Fatalf("is_giftcode without sender must parse: ok=%v cmd=%+v", ok, cmd)
         }
-        if _, err := parsePremiumCommandArgs("/premium 0 alice bob"); err == nil {
-                t.Fatalf("zero months must be rejected")
+        // Канальный получатель stars и «me» (позиция получателя).
+        if cmd, ok = parseServiceAccountCommand("/stars 500 channel:2"); !ok || cmd.Stars != 500 || cmd.Recipient.Peer.ID != 2 {
+                t.Fatalf("/stars channel recipient must parse: ok=%v cmd=%+v", ok, cmd)
         }
-        if _, err := parsePremiumCommandArgs("/premium 3 alice bob maybe"); err == nil {
-                t.Fatalf("non-boolean is_giftcode must be rejected")
+        if cmd, ok = parseServiceAccountCommand("/premium 4 me user:777000"); !ok || !cmd.Recipient.Me || cmd.Sender.Peer.ID != 777000 {
+                t.Fatalf("me recipient with explicit sender must parse: ok=%v cmd=%+v", ok, cmd)
         }
-}
-
-// TestPremiumCommandIsOfficialSender checks the official-sender spellings.
-func TestPremiumCommandIsOfficialSender(t *testing.T) {
-        for _, ref := range []string{"777000", "telesrv", "official", "TELESRV"} {
-                if !premiumCommandIsOfficialSender(ref) {
-                        t.Fatalf("sender %q should resolve to the official account", ref)
+        if cmd, ok = parseServiceAccountCommand("/ton 1.0005 100100"); !ok || cmd.Nanoton != 1_000_500_000 {
+                t.Fatalf("/ton bare-id recipient must parse: ok=%v cmd=%+v", ok, cmd)
+        }
+        // Мусор и недопустимые формы — «не команда» (тихо).
+        for _, garbage := range []string{
+                "/premium 0 alice bob",
+                "/premium 3 alice bob true extra",
+                "/premium 3 user:100100 true false",
+                "/stars 500 channel:2 user:1 channel:3",
+                "/ton 0.5",
+                "/unknown 1 user:1",
+                "just text",
+        } {
+                if _, ok := parseServiceAccountCommand(garbage); ok {
+                        t.Fatalf("garbage %q must not parse as a command", garbage)
                 }
-        }
-        if premiumCommandIsOfficialSender("@someone") {
-                t.Fatalf("arbitrary usernames must not resolve to the official account")
         }
 }
 

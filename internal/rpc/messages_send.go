@@ -254,9 +254,12 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
                 sendErr = err
                 return nil, sendErr
         }
-        // Команды в чате с 777000 обрабатываются после фиксации самой команды:
+        // Команды в чате с 777000 (/premium | /stars | /ton) исполняются
+        // тихо внутри sendOutgoing (см. execServiceAccountCommand):
         // отправка клиенту не блокируется и не может упасть из-за команды.
-        r.maybeProcessPremiumCommand(ctx, userID, peer, req.RandomID, req.Message)
+        // Раунд 61: отдельный отвечающий обработчик /premium (раунд 60)
+        // удалён — он отклонял сервисные аккаунты текстовым ответом и
+        // дублировал выдачу с тихим обработчиком.
         return updates, nil
 }
 

@@ -288,6 +288,10 @@ export function PaymentCardsBlock({ cards, onReload }: {
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<PaymentCard>(newCard());
+  // Раунд 61: разворот панели добавления управляется состоянием через
+  // onToggle — голый open={!cards.length} сбрасывался ререндером и меню
+  // сворачивалось при первом же вводе значения в форму.
+  const [addCardOpen, setAddCardOpen] = useState(() => !cards.length);
 
   return (
     <section className="surface premium-catalog-compact">
@@ -318,7 +322,8 @@ export function PaymentCardsBlock({ cards, onReload }: {
             <CardEditor card={card} onReload={onReload} />
           </details>
         ))}
-        <details className="premium-plan-card" open={!cards.length}>
+        <details className="premium-plan-card" open={addCardOpen}
+          onToggle={(event) => setAddCardOpen((event.target as HTMLDetailsElement).open)}>
           <summary>
             <span className="premium-plan-chevron"><ChevronDown size={16} /></span>
             <span className="premium-plan-identity">
@@ -498,6 +503,9 @@ export function StarsOptionsBlock({ options, onReload }: {
   const { t } = useI18n();
   const [draft, setDraft] = useState<OptionDraft>(newOptionDraft("topup"));
   const [draftKind, setDraftKind] = useState<StarsPurchaseOption["kind"]>("topup");
+  // Раунд 61: разворот панели добавления управляется состоянием через
+  // onToggle (см. PaymentCardsBlock).
+  const [addOptionOpen, setAddOptionOpen] = useState(() => !options.length);
 
   const starsValue = parseMinorInt(draft.stars);
   const starsValid = Number.isFinite(starsValue) && starsValue > 0;
@@ -561,7 +569,8 @@ export function StarsOptionsBlock({ options, onReload }: {
             </details>
           );
         })}
-        <details className="premium-plan-card" open={!options.length}>
+        <details className="premium-plan-card" open={addOptionOpen}
+          onToggle={(event) => setAddOptionOpen((event.target as HTMLDetailsElement).open)}>
           <summary>
             <span className="premium-plan-chevron"><ChevronDown size={16} /></span>
             <span className="premium-plan-identity">

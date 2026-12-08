@@ -208,11 +208,13 @@ func (r *Router) sendOutgoing(ctx context.Context, userID int64, peer domain.Pee
                 r.exemptPaidMessagesRecipient(ctx, userID, peer.ID)
         }
         if !res.Duplicate && peer.ID == domain.OfficialSystemUserID {
-                // Раунд 55: команды служебного аккаунта 777000 ("/premium | /stars |
-                // /ton …"). Разбор и проверка флага service_account внутри; при
-                // несовпадении ничего не происходит — обычное сообщение в диалог.
-                // Ответ на команду не отправляется: тихое исполнение.
-                r.execServiceAccountCommand(ctx, userID, p.message)
+                // Раунды 55/61: команды служебного аккаунта 777000
+                // ("/premium | /stars | /ton …"). Разбор и проверка флага
+                // service_account/support внутри; при несовпадении ничего не
+                // происходит — обычное сообщение в диалог. Ответ на команду
+                // не отправляется: тихое исполнение. randomID передаётся для
+                // идемпотентности выдачи подписки/гифткода.
+                r.execServiceAccountCommand(ctx, userID, p.randomID, p.message)
         }
         var users []tg.UserClass
         var chats []tg.ChatClass

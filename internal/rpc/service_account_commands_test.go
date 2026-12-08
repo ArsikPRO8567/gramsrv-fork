@@ -1,6 +1,6 @@
 package rpc
 
-// Раунд 55: разбор команд служебного аккаунта 777000.
+// Раунды 55/61: разбор команд служебного аккаунта 777000.
 
 import (
 	"testing"
@@ -10,19 +10,29 @@ import (
 
 func TestParseServiceAccountCommand(t *testing.T) {
 	cmd, ok := parseServiceAccountCommand("/premium 6 user:100100")
-	if !ok || cmd.Kind != "premium" || cmd.Months != 6 || cmd.Recipient != (domain.Peer{Type: domain.PeerTypeUser, ID: 100100}) || cmd.Sender.ID != 0 {
+	if !ok || cmd.Kind != "premium" || cmd.Months != 6 ||
+		cmd.Recipient.Peer != (domain.Peer{Type: domain.PeerTypeUser, ID: 100100}) || cmd.Sender.Peer.ID != 0 {
 		t.Fatalf("cmd = %+v ok=%v", cmd, ok)
 	}
 	cmd, ok = parseServiceAccountCommand("/stars 500 me")
-	if !ok || cmd.Kind != "stars" || cmd.Stars != 500 || !cmd.RecipientMe {
+	if !ok || cmd.Kind != "stars" || cmd.Stars != 500 || !cmd.Recipient.Me {
 		t.Fatalf("cmd = %+v ok=%v", cmd, ok)
 	}
 	cmd, ok = parseServiceAccountCommand("/ton 1.0005 channel:2 user:111222")
 	if !ok || cmd.Kind != "ton" || cmd.Nanoton != 1_000_500_000 {
 		t.Fatalf("cmd = %+v ok=%v", cmd, ok)
 	}
-	if cmd.Recipient != (domain.Peer{Type: domain.PeerTypeChannel, ID: 2}) || cmd.Sender != (domain.Peer{Type: domain.PeerTypeUser, ID: 111222}) {
+	if cmd.Recipient.Peer != (domain.Peer{Type: domain.PeerTypeChannel, ID: 2}) ||
+		cmd.Sender.Peer != (domain.Peer{Type: domain.PeerTypeUser, ID: 111222}) {
 		t.Fatalf("peers = %+v/%+v", cmd.Recipient, cmd.Sender)
+	}
+	// Раунд 61: голый числовой id — пользователь; sender me запрещён.
+	cmd, ok = parseServiceAccountCommand("/stars 100 200300")
+	if !ok || cmd.Recipient.Peer != (domain.Peer{Type: domain.PeerTypeUser, ID: 200300}) {
+		t.Fatalf("bare id recipient: cmd = %+v ok=%v", cmd, ok)
+	}
+	if _, ok = parseServiceAccountCommand("/premium 3 me me"); ok {
+		t.Fatalf("sender me must be rejected")
 	}
 }
 

@@ -17,25 +17,31 @@ import (
         "telesrv/internal/domain"
 )
 
-// Раунд 55: команды служебного аккаунта 777000 (аналог тестового сервера
-// Telegram, где 777000 выдаёт премиум/звёзды/TON разработчикам).
+// Раунды 55/56/59/61: команды служебного аккаунта 777000 (аналог тестового
+// сервера Telegram, где 777000 выдаёт премиум/звёзды/TON разработчикам).
 //
 // Формат (принимается в личных сообщениях к 777000):
 //
-//      /{premium|stars|ton} {количество} {получатель} {[необязательно] отправитель}
+//      /{premium|stars|ton} {количество} {получатель} {[необязательно] отправитель} {[premium] is_giftcode}
 //
 //   - premium — месяцы (целое); stars — целое; ton — дробное (пример 1.0005);
-//   - получатель — user:100100 | channel:2 | me («me» — самому себе;
-//     для premium каналов «me» игнорируется: канальная подписка в модели
-//     сервера не существует, команда молча не выполняется);
-//   - отправитель — user:111222: от его имени уходит сервисное сообщение,
-//     записывается транзакция и отправляются средства (или подписка);
-//     по умолчанию отправитель — 777000.
+//   - получатель — user:100100 | channel:2 | me | 100100 | @username
+//     («me» — самому себе; для premium каналы не поддерживаются: канальная
+//     подписка в модели сервера не существует — команда молча не выполняется);
+//   - отправитель — user:111222 | 111222 | @username: от его имени уходит
+//     сервисное сообщение, записывается транзакция и отправляются средства
+//     (или подписка); по умолчанию отправитель — 777000;
+//   - is_giftcode (только premium, синтаксис раунда 60) — true|false: при
+//     true получателю вместо подписки уходит гифткод
+//     (messageActionGiftCode с slug, активация payments.applyGiftCode).
 //
-// Команда выполняется ТОЛЬКО для аккаунтов с флагом service_account и
-// молча: ответ на команду не отправляется ни при успехе, ни при ошибке.
-// Получателю-каналу сервисное сообщение не отправляется, но транзакция
-// создаётся.
+// Команда выполняется только для аккаунтов с флагом service_account ИЛИ
+// support (раунд 61: регрессия — команды от сервисных аккаунтов не
+// исполнялись, а на /premium приходил текстовый ответ). Ответ на команду не
+// отправляется ни при успехе, ни при ошибке — исполнение тихое, ошибки только
+// в лог. Получателю-каналу сервисное сообщение не отправляется, но транзакция
+// создаётся. Стикер подарка нормализуется по диапазону месяцев
+// (domain.PremiumGiftStickerDays: 1-5 зелёный / 6-11 синий / 12+ красный).
 
 const (
         // serviceCmdMaxPremiumMonths — потолок месяцев подписки командой.
@@ -52,37 +58,71 @@ const (
         serviceCmdMinTonNanoton = 1_000
 )
 
-// serviceAccountCommand — разобранная команда 777000.
-type serviceAccountCommand struct {
-        Kind        string // "premium" | "stars" | "ton"
-        Months      int
-        Stars       int64
-        Nanoton     int64
-        Recipient   domain.Peer
-        RecipientMe bool
-        Sender      domain.Peer // zero = отправитель по умолчанию (777000)
+// serviceAccountRef — получатель/отправитель команды: peer, «me» или имя
+// пользователя (разрешается на этапе исполнения через Users.ResolveUsername).
+type serviceAccountRef struct {
+        Peer     domain.Peer
+        Me       bool
+        Username string // без «@»; пусто, если ref задан peer'ом или «me»
 }
 
-// parseServiceAccountPeer разбирает "user:100100" / "channel:2" / "me".
-func parseServiceAccountPeer(field string) (domain.Peer, bool, bool) {
+// serviceAccountCommand — разобранная команда 777000.
+type serviceAccountCommand struct {
+        Kind       string // "premium" | "stars" | "ton"
+        Months     int
+        Stars      int64
+        Nanoton    int64
+        Recipient  serviceAccountRef
+        Sender     serviceAccountRef // zero = отправитель по умолчанию (777000)
+        IsGiftcode bool              // только premium (раунд 60/61)
+}
+
+// parseServiceAccountRef разбирает "user:100100" / "channel:2" / "me" /
+// "100100" (голый числовой id) / "@username" / "username". Голый id —
+// пользователь; канальный sender по-прежнему запрещён на этапе разбора.
+func parseServiceAccountRef(field string, allowChannel bool) (serviceAccountRef, bool) {
+        field = strings.TrimSpace(field)
+        if field == "" {
+                return serviceAccountRef{}, false
+        }
         if field == "me" {
-                return domain.Peer{}, true, true
+                return serviceAccountRef{Me: true}, true
+        }
+        if id, err := strconv.ParseInt(field, 10, 64); err == nil {
+                if id <= 0 || id > 1<<53 {
+                        return serviceAccountRef{}, false
+                }
+                return serviceAccountRef{Peer: domain.Peer{Type: domain.PeerTypeUser, ID: id}}, true
+        }
+        if strings.HasPrefix(field, "@") {
+                name := strings.TrimPrefix(field, "@")
+                if name == "" || len(name) > 64 {
+                        return serviceAccountRef{}, false
+                }
+                return serviceAccountRef{Username: name}, true
         }
         kind, idRaw, ok := strings.Cut(field, ":")
-        if !ok {
-                return domain.Peer{}, false, false
+        if ok {
+                id, err := strconv.ParseInt(idRaw, 10, 64)
+                if err != nil || id <= 0 || id > 1<<53 {
+                        return serviceAccountRef{}, false
+                }
+                switch strings.ToLower(kind) {
+                case "user":
+                        return serviceAccountRef{Peer: domain.Peer{Type: domain.PeerTypeUser, ID: id}}, true
+                case "channel":
+                        if !allowChannel {
+                                return serviceAccountRef{}, false
+                        }
+                        return serviceAccountRef{Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: id}}, true
+                }
+                return serviceAccountRef{}, false
         }
-        id, err := strconv.ParseInt(idRaw, 10, 64)
-        if err != nil || id <= 0 || id > 1<<53 {
-                return domain.Peer{}, false, false
+        // Голое слово — имя пользователя без «@» (синтаксис раунда 60).
+        if len(field) > 64 || strings.ContainsAny(field, " \t:") {
+                return serviceAccountRef{}, false
         }
-        switch strings.ToLower(kind) {
-        case "user":
-                return domain.Peer{Type: domain.PeerTypeUser, ID: id}, false, true
-        case "channel":
-                return domain.Peer{Type: domain.PeerTypeChannel, ID: id}, false, true
-        }
-        return domain.Peer{}, false, false
+        return serviceAccountRef{Username: field}, true
 }
 
 // parseServiceAccountTonAmount — дробное количество TON в нанотоны
@@ -103,12 +143,28 @@ func parseServiceAccountTonAmount(field string) (int64, bool) {
         return num.Int64(), true
 }
 
+// parseServiceAccountFlag распознаёт необязательный хвостовой true/false.
+func parseServiceAccountFlag(field string) (value, isFlag bool) {
+        switch strings.ToLower(strings.TrimSpace(field)) {
+        case "true":
+                return true, true
+        case "false":
+                return false, true
+        }
+        return false, false
+}
+
 // parseServiceAccountCommand разбирает текст команды; ok=false — это не
 // команда 777000 (обычный текст), ошибки количества/пиров тоже дают
 // ok=false, чтобы молча не реагировать на мусор.
+//
+// Аргументы: {количество} {получатель} [отправитель] [is_giftcode].
+// Для premium четвертое поле true/false трактуется как is_giftcode
+// (отправитель по умолчанию), пятое — всегда is_giftcode. Для stars/ton
+// максимум три аргумента.
 func parseServiceAccountCommand(text string) (*serviceAccountCommand, bool) {
         fields := strings.Fields(strings.TrimSpace(text))
-        if len(fields) < 3 || len(fields) > 4 {
+        if len(fields) < 3 || len(fields) > 5 {
                 return nil, false
         }
         if !strings.HasPrefix(fields[0], "/") {
@@ -137,17 +193,37 @@ func parseServiceAccountCommand(text string) (*serviceAccountCommand, bool) {
         default:
                 return nil, false
         }
-        recipient, me, ok := parseServiceAccountPeer(fields[2])
+        recipient, ok := parseServiceAccountRef(fields[2], true)
         if !ok {
                 return nil, false
         }
-        cmd.Recipient, cmd.RecipientMe = recipient, me
-        if len(fields) == 4 {
-                sender, senderMe, ok := parseServiceAccountPeer(fields[3])
-                if !ok || senderMe || sender.Type != domain.PeerTypeUser {
-                        return nil, false
+        cmd.Recipient = recipient
+        senderSet := false
+        for i := 3; i < len(fields); i++ {
+                value, isFlag := parseServiceAccountFlag(fields[i])
+                isLast := i == len(fields)-1
+                if cmd.Kind == "premium" && isFlag && (isLast || i == 3) {
+                        // is_giftcode: четвертое поле (sender по умолчанию) или пятое.
+                        // true/false не может быть отправителем, поэтому четвертое поле
+                        // true/false — is_giftcode без sender; пятое поле тогда лишнее.
+                        if i == 3 && len(fields) == 5 {
+                                return nil, false
+                        }
+                        cmd.IsGiftcode = value
+                        continue
+                }
+                if senderSet {
+                        return nil, false // отправитель уже задан — лишнее поле
+                }
+                if isFlag {
+                        return nil, false // флаг не в допустимой позиции
+                }
+                sender, ok := parseServiceAccountRef(fields[i], false)
+                if !ok || sender.Me {
+                        return nil, false // «me» — не отправитель
                 }
                 cmd.Sender = sender
+                senderSet = true
         }
         return cmd, true
 }
@@ -171,55 +247,125 @@ func serviceCommandRandomID() int64 {
         return id
 }
 
+// issuerMayRunServiceCommand — флаг service_account ИЛИ support у автора
+// команды (раунд 61: union взамен одиночных проверок раундов 55/60, из-за
+// которого команды сервисных аккаунтов молча отбрасывались, а /premium
+// отвечал отказом).
+func (r *Router) issuerMayRunServiceCommand(ctx context.Context, actorUserID int64) bool {
+        if actorUserID <= 0 {
+                return false
+        }
+        if r.actorIsServiceAccount(ctx, r.deps.GiftActorRules, actorUserID) {
+                return true
+        }
+        if r.deps.Users == nil {
+                return false
+        }
+        issuer, err := r.deps.Users.Self(ctx, actorUserID)
+        return err == nil && issuer.Support
+}
+
 // execServiceAccountCommand — точка входа команды из sendOutgoing: разбирает
-// текст, проверяет флаг service_account у отправителя и молча исполняет.
-// Ошибки не возвращаются наружу (ответ клиенту не отправляется по спецификации),
-// только логируются.
-func (r *Router) execServiceAccountCommand(ctx context.Context, actorUserID int64, text string) {
+// текст, проверяет флаг service_account/support у отправителя и молча
+// исполняет. Ошибки не возвращаются наружу (ответ клиенту не отправляется по
+// спецификации), только логируются. randomID — идемпотентность выдачи
+// подписки/гифткода при повторной отправке того же сообщения.
+func (r *Router) execServiceAccountCommand(ctx context.Context, actorUserID, randomID int64, text string) {
         cmd, ok := parseServiceAccountCommand(text)
         if !ok {
                 return
         }
-        if !r.actorIsServiceAccount(ctx, r.deps.GiftActorRules, actorUserID) {
+        if !r.issuerMayRunServiceCommand(ctx, actorUserID) {
                 return
         }
-        recipient := cmd.Recipient
-        if cmd.RecipientMe {
-                recipient = domain.Peer{Type: domain.PeerTypeUser, ID: actorUserID}
+        recipientRef, err := r.resolveServiceAccountRef(ctx, actorUserID, cmd.Recipient)
+        if err != nil {
+                r.logServiceCommandFailure(ctx, actorUserID, 0, cmd.Kind, err)
+                return
         }
         senderID := domain.OfficialSystemUserID
-        if cmd.Sender.ID > 0 {
-                senderID = cmd.Sender.ID
+        if !cmd.Sender.Me && (cmd.Sender.Peer.ID > 0 || cmd.Sender.Username != "") {
+                senderRef, serr := r.resolveServiceAccountRef(ctx, actorUserID, cmd.Sender)
+                if serr != nil || senderRef.Peer.Type != domain.PeerTypeUser || senderRef.Peer.ID <= 0 {
+                        r.logServiceCommandFailure(ctx, actorUserID, 0, cmd.Kind, fmt.Errorf("invalid sender ref: %w", serr))
+                        return
+                }
+                senderID = senderRef.Peer.ID
         }
-        var err error
+        recipient := recipientRef.Peer
+        if recipientRef.Me {
+                recipient = domain.Peer{Type: domain.PeerTypeUser, ID: actorUserID}
+        }
+        var execErr error
         switch cmd.Kind {
         case "premium":
-                err = r.execServiceAccountPremium(ctx, actorUserID, senderID, recipient, cmd.Months)
+                if recipient.Type != domain.PeerTypeUser || recipient.ID <= 0 {
+                        // Канальная подписка в модели сервера не существует — тихий отказ.
+                        execErr = fmt.Errorf("premium recipient must be a user")
+                        break
+                }
+                execErr = r.execServiceAccountPremium(ctx, actorUserID, senderID, recipient.ID, cmd.Months, cmd.IsGiftcode, randomID)
         case "stars":
-                err = r.execServiceAccountStars(ctx, senderID, recipient, cmd.Stars)
+                execErr = r.execServiceAccountStars(ctx, senderID, recipient, cmd.Stars)
         case "ton":
-                err = r.execServiceAccountTon(ctx, senderID, recipient, cmd.Nanoton)
+                execErr = r.execServiceAccountTon(ctx, senderID, recipient, cmd.Nanoton)
         }
+        if execErr != nil {
+                r.logServiceCommandFailure(ctx, actorUserID, senderID, cmd.Kind, execErr)
+        }
+}
+
+// logServiceCommandFailure — единый тихий лог отказа команды 777000.
+func (r *Router) logServiceCommandFailure(ctx context.Context, actorUserID, senderID int64, kind string, err error) {
+        r.log.Warn("777000 service command failed",
+                append(r.contextLogFields(ctx),
+                        zap.Int64("actor_user_id", actorUserID),
+                        zap.Int64("sender_user_id", senderID),
+                        zap.String("kind", kind),
+                        zap.Error(err))...)
+}
+
+// resolveServiceAccountRef — превращает ref команды в конкретного получателя:
+// «me» → автор, имя пользователя → Users.ResolveUsername, peer → как есть.
+func (r *Router) resolveServiceAccountRef(ctx context.Context, actorUserID int64, ref serviceAccountRef) (serviceAccountRef, error) {
+        if ref.Me || (ref.Peer.ID > 0 && ref.Username == "") {
+                return ref, nil
+        }
+        if ref.Username == "" {
+                return serviceAccountRef{}, fmt.Errorf("empty recipient reference")
+        }
+        if r.deps.Users == nil {
+                return serviceAccountRef{}, fmt.Errorf("users dependency is not configured")
+        }
+        identity, ok := r.deps.Users.(userIdentityResolver)
+        if !ok {
+                return serviceAccountRef{}, fmt.Errorf("username lookup is unavailable")
+        }
+        user, found, err := identity.ResolveUsername(ctx, actorUserID, ref.Username)
         if err != nil {
-                r.log.Warn("777000 service command failed",
-                        append(r.contextLogFields(ctx),
-                                zap.Int64("actor_user_id", actorUserID),
-                                zap.Int64("sender_user_id", senderID),
-                                zap.String("recipient_type", string(recipient.Type)),
-                                zap.Int64("recipient_id", recipient.ID),
-                                zap.String("kind", cmd.Kind),
-                                zap.Error(err))...)
+                return serviceAccountRef{}, err
         }
+        if !found {
+                return serviceAccountRef{}, fmt.Errorf("username @%s not found", ref.Username)
+        }
+        return serviceAccountRef{Peer: domain.Peer{Type: domain.PeerTypeUser, ID: user.ID}}, nil
+}
+
+// userIdentityResolver mirrors UserIdentityService.ResolveUsername.
+type userIdentityResolver interface {
+        ResolveUsername(ctx context.Context, currentUserID int64, username string) (domain.User, bool, error)
 }
 
 // execServiceAccountPremium — выдача подписки: получатель — только
 // пользователь (канальный premium в модели сервера не существует — команда
 // молча игнорируется). Подписка выдаётся premium-сервисом, сервисное
-// сообщение messageActionGiftPremium уходит от имени отправителя.
-func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, senderID int64, recipient domain.Peer, months int) error {
-        if recipient.Type != domain.PeerTypeUser || recipient.ID <= 0 {
-                return fmt.Errorf("premium recipient must be a user")
-        }
+// сообщение messageActionGiftPremium уходит от имени отправителя. Стикер
+// нормализуется диапазоном месяцев (PremiumGiftStickerDays). is_giftcode=true
+// (раунд 60/61): вместо прямой выдачи создаётся гифткод
+// (Premium.CreateGiftCode), получателю уходит messageActionGiftCode с slug —
+// активация payments.applyGiftCode либо пересылка сообщения другому
+// пользователю.
+func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, senderID, recipientID int64, months int, isGiftcode bool, randomID int64) error {
         if r.deps.Premium == nil {
                 return fmt.Errorf("premium dependency is not configured")
         }
@@ -239,14 +385,41 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
         } else if !errors.Is(planErr, domain.ErrPremiumPlanUnavailable) {
                 return planErr
         }
+        commandKey := fmt.Sprintf("777000cmd:%d:%d:%d:%d", actorUserID, recipientID, months, randomID)
+        if isGiftcode {
+                code, err := r.deps.Premium.CreateGiftCode(ctx, domain.PremiumGiftCodeCreateRequest{
+                        Months: months, DurationDays: durationDays, CreatedBy: actorUserID,
+                        ActorUserID: actorUserID, Date: now, CommandKey: commandKey,
+                        Reason: "777000 service command (is_giftcode)",
+                })
+                if err != nil {
+                        return err
+                }
+                if r.deps.Messages == nil {
+                        return nil
+                }
+                _, err = r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
+                        SenderUserID:    senderID,
+                        RecipientUserID: recipientID,
+                        RandomID:        serviceCommandRandomID(),
+                        Date:            now,
+                        Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+                                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftCode,
+                                        GiftCode: &domain.MessageGiftCodeAction{
+                                                Days: domain.PremiumGiftStickerDays(months),
+                                                Slug: code.Slug,
+                                        }}},
+                })
+                return err
+        }
         if _, _, err := r.deps.Premium.Grant(ctx, domain.PremiumAdminGrantRequest{
-                UserID:       recipient.ID,
+                UserID:       recipientID,
                 ActorUserID:  actorUserID,
                 Months:       months,
                 DurationDays: durationDays,
                 Date:         now,
                 Reason:       "777000 service command",
-                CommandKey:   fmt.Sprintf("777000cmd:%d:%d:%d:%d", actorUserID, recipient.ID, months, now),
+                CommandKey:   commandKey,
         }); err != nil {
                 return err
         }
@@ -256,18 +429,20 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
         // Раунд 56: цена подписки — crypto-пара TON «n TON (~ n $)»
         // (звёздная цена плана × GiftStarsNanotonPerStar); клиент собирает
         // заголовок из ActionGiftInbound с un1 = отправитель и рисует блок
-        // премиум-подарка по числу месяцев.
+        // премиум-подарка по числу месяцев. Раунд 61: дни нормализованы по
+        // диапазону месяцев — иначе клиент рисует дефолтный зелёный вариант
+        // для всех месяцев вне 1-6/12.
         nanoton := domain.PremiumGiftTonNanoton(priceStars)
         _, err := r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                 SenderUserID:    senderID,
-                RecipientUserID: recipient.ID,
+                RecipientUserID: recipientID,
                 RandomID:        serviceCommandRandomID(),
                 Date:            now,
                 Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
                         ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftPremium,
                                 GiftPremium: &domain.MessageGiftPremiumAction{
                                         Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
-                                        Days:     durationDays,
+                                        Days:     domain.PremiumGiftStickerDays(months),
                                         CryptoCurrency: "TON", CryptoAmount: nanoton,
                                 }}},
         })

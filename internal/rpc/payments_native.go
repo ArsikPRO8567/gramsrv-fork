@@ -132,21 +132,69 @@ func (r *Router) paymentsServicerBotID() int64 {
         return domain.PremiumBotConfiguredUserID()
 }
 
-// Раунд 60: путь раундов 57-59 (native_provider/tokenize_url на публичном
-// Web-слушателе) удалён вместе с константой paymentTokenizePath и
-// paymentCardNativeParams — сервер сам выступает платёжным сервером.
+// Раунд 61 (регрессия полей ввода реквизитов восстановлена): форма снова
+// несёт native_provider="smartglocal" + native_params.tokenize_url — только
+// так клиент рисует встроенные поля ввода карты (путь раунда 60 без
+// native_provider клиент вообще не рисовал поля ввода). Платёжным сервером
+// при этом выступает сам сервер: tokenize_url указывает на СВОЙ HTTPS-эндпоинт
+// /x.smart-glocal.com/cds/v1/tokenize/card на публичном Web-слушателе
+// (internal/web/payment_tokenize.go), токен — контейнер реквизитов
+// (domain.EncodePaymentCardToken), валидация против рабочих реквизитов
+// админки — validatePaymentCredentials в payments.sendPaymentForm. Ни stripe,
+// ни smartglocal-инфраструктура не задействованы.
+
+// paymentTokenizePath — путь на публичном Web-слушателе, на который клиент
+// шлёт реквизиты карты. Имя выбрано так, чтобы полный URL оканчивался на
+// ".smart-glocal.com/cds/v1/tokenize/card" — клиент Telegram Android
+// (PaymentFormActivity) использует override только при совпадении суффикса.
+const paymentTokenizePath = "/x.smart-glocal.com/cds/v1/tokenize/card"
+
+// paymentTokenizeBaseURL — публичный HTTPS-корень токенизации:
+// cfg.PaymentTokenizeURL, иначе cfg.PublicBaseURL. Пусто (не задано) — "".
+func (r *Router) paymentTokenizeBaseURL() string {
+        root := strings.TrimRight(strings.TrimSpace(r.cfg.PaymentTokenizeURL), "/")
+        if root == "" {
+                root = strings.TrimRight(strings.TrimSpace(r.cfg.PublicBaseURL), "/")
+        }
+        return root
+}
+
+// paymentCardNativeParams — общий набор native_params для нативного ввода
+// карты: smartglocal-токенизация на собственном эндпоинте, страна и индекс
+// отключены, имя владельца включено, Google Pay скрыт. Пустая строка —
+// корень токенизации не настроен.
+func (r *Router) paymentCardNativeParams() string {
+        root := r.paymentTokenizeBaseURL()
+        if root == "" {
+                return ""
+        }
+        return `{"tokenize_url": "` + root + paymentTokenizePath + `", "public_token": "telesrv-local", "need_country": false, "need_zip": false, "need_cardholder_name": true, "google_pay_hidden": true}`
+}
+
+// setPaymentCardNativeFields проставляет на фиатную форму нативный ввод
+// карты (раунд 61): smartglocal-провайдер + собственный tokenize_url.
+func (r *Router) setPaymentCardNativeFields(out *tg.PaymentsPaymentForm) {
+        out.SetCanSaveCredentials(true)
+        out.SetPasswordMissing(true)
+        out.SetNativeProvider("smartglocal")
+        if params := r.paymentCardNativeParams(); params != "" {
+                out.SetNativeParams(tg.DataJSON{Data: params})
+                return
+        }
+        // Корень токенизации не настроен — native_params без tokenize_url:
+        // клиент всё равно нарисует поля ввода (нужны хотя бы имя владельца),
+        // а отправка вернёт валидационную ошибку сервера.
+        out.SetNativeParams(tg.DataJSON{Data: `{"need_country": false, "need_zip": false, "need_cardholder_name": true, "google_pay_hidden": true}`})
+}
 
 // fiatStarsPaymentForm — форма фиатной покупки звёзд / розыгрыша.
-// Нативный ввод (раунд 57): без URL, can_save_credentials + password_missing.
-// Раунд 60: форма без native_provider — сервер сам является платёжным
-// сервером. Клиент рисует свой legacy-ввод карты и присылает реквизиты по
-// MTProto (sendPaymentForm/inputPaymentCredentials, JSON card_number/…),
-// разбор и проверку выполняет parsePaymentCardData + validatePaymentCredentials
-// против рабочих реквизитов админки; ни stripe, ни smartglocal, ни внешний
-// tokenize-эндпоинт не задействованы (раунды 57-59 падали: «Invalid
-// Publishable Key», затем «Не удалось соединиться с платёжным сервером»,
-// когда публичный HTTPS-корень был недоступен телефону). Покупку обслуживает
-// Premium Bot (bot_id = premium bot).
+// Нативный ввод карты (раунды 57-59, восстановлен в 61): can_save_credentials
+// + password_missing + native_provider="smartglocal" с tokenize_url на
+// собственный HTTPS-эндпоинт. Клиент рисует поля ввода, POST-ит реквизиты
+// на наш tokenize (internal/web/payment_tokenize.go) и возвращает токен в
+// payments.sendPaymentForm (inputPaymentCredentials) — разбор и проверку
+// выполняет parsePaymentCardData + validatePaymentCredentials против рабочих
+// реквизитов админки. Покупку обслуживает Premium Bot (bot_id = premium bot).
 func (r *Router) fiatStarsPaymentForm(
         ctx context.Context,
         buyerUserID int64,
@@ -190,20 +238,14 @@ func (r *Router) fiatStarsPaymentForm(
                         out.SavedCredentials = credentials
                 }
         }
-        out.SetCanSaveCredentials(true)
-        out.SetPasswordMissing(true)
-        // Раунд 60: сервер сам выступает платёжным сервером. Никакого
-        // native_provider/tokenize_url: клиент показывает встроенную форму ввода
-        // карты (канонический legacy-поток Telegram) и отправляет реквизиты по
-        // MTProto в payments.sendPaymentForm (inputPaymentCredentials, DataJSON
-        // с card_number/card_exp_month/card_exp_year/card_cvc). Внешний
-        // платёжный SDK не участвует — «клиент -> платёжный сервер» не покидает
-        // наш бэкенд: валидация карты (Луна/срок), проверка против рабочих
-        // реквизитов админки и сохранение реквизита — validatePaymentCredentials
-        // (parsePaymentCardData ниже). Путь раундов 57-59 (native_provider=
-        // stripe/smartglocal + tokenize_url на публичном Web-слушателе) удалён:
-        // клиент не всегда имел HTTPS-доступ к публичному корню («Не удалось
-        // соединиться с платёжным сервером»). Покупку обслуживает Premium Bot.
+        // Раунд 61: нативный ввод карты восстановлен — native_provider=
+        // "smartglocal" + tokenize_url на СВОЙ эндпоинт на публичном
+        // Web-слушателе. Платёжный сервер — сам сервер: клиент POST-ит
+        // реквизиты на наш /x.smart-glocal.com/cds/v1/tokenize/card, получает
+        // opaque-токен и присылает его в payments.sendPaymentForm
+        // (inputPaymentCredentials); валидация против рабочих реквизитов
+        // админки — validatePaymentCredentials (parsePaymentCardData ниже).
+        r.setPaymentCardNativeFields(out)
         return out
 }
 
