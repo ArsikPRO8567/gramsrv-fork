@@ -17,289 +17,307 @@ package rpc
 // (активация). Активировать могут только пользователи и служебные боты.
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"strings"
-	"unicode/utf8"
+        "context"
+        "errors"
+        "fmt"
+        "strings"
+        "unicode/utf8"
 
-	"github.com/iamxvbaba/td/tg"
-	"github.com/iamxvbaba/td/tgerr"
+        "github.com/iamxvbaba/td/tg"
+        "github.com/iamxvbaba/td/tgerr"
 
-	"telesrv/internal/branding"
-	"telesrv/internal/domain"
+        "telesrv/internal/branding"
+        "telesrv/internal/domain"
 )
 
 // premiumGiveawayPurpose извлекает purpose розыгрыша из invoice.
 func premiumGiveawayPurpose(invoice tg.InputInvoiceClass) (*tg.InputStorePaymentPremiumGiveaway, bool) {
-	typed, ok := invoice.(*tg.InputInvoicePremiumGiftCode)
-	if !ok || typed == nil {
-		return nil, false
-	}
-	purpose, ok := typed.Purpose.(*tg.InputStorePaymentPremiumGiveaway)
-	if !ok || purpose == nil {
-		return nil, false
-	}
-	return purpose, true
+        typed, ok := invoice.(*tg.InputInvoicePremiumGiftCode)
+        if !ok || typed == nil {
+                return nil, false
+        }
+        purpose, ok := typed.Purpose.(*tg.InputStorePaymentPremiumGiveaway)
+        if !ok || purpose == nil {
+                return nil, false
+        }
+        return purpose, true
 }
 
 // isPremiumGiveawayInvoice — invoice оплаты розыгрыша Premium.
 func isPremiumGiveawayInvoice(invoice tg.InputInvoiceClass) bool {
-	_, ok := premiumGiveawayPurpose(invoice)
-	return ok
+        _, ok := premiumGiveawayPurpose(invoice)
+        return ok
 }
 
 // premiumGiveawayOptionTotalStars — XTR-вариант option (оплата звёздами).
 func premiumGiveawayOptionIsStars(option tg.PremiumGiftCodeOption) bool {
-	return option.Currency == domain.PremiumCurrencyStars
+        return option.Currency == domain.PremiumCurrencyStars
 }
 
 // resolvePremiumGiveawayInvoice валидирует invoice розыгрыша и возвращает
 // платёжное намерение (StarsPurchaseForm с Kind=premium_giveaway).
 func (r *Router) resolvePremiumGiveawayInvoice(
-	ctx context.Context,
-	userID int64,
-	invoice *tg.InputInvoicePremiumGiftCode,
+        ctx context.Context,
+        userID int64,
+        invoice *tg.InputInvoicePremiumGiftCode,
 ) (domain.StarsPurchaseForm, error) {
-	if invoice == nil || r.deps.Premium == nil || r.deps.Stars == nil {
-		return domain.StarsPurchaseForm{}, tgerr.New(400, "PREMIUM_GIFT_CODE_INVALID")
-	}
-	purpose := invoice.Purpose.(*tg.InputStorePaymentPremiumGiveaway)
-	option := invoice.Option
-	if option.Users <= 0 || option.Users > 10000 || option.Months <= 0 || option.Amount <= 0 || option.Currency == "" {
-		return domain.StarsPurchaseForm{}, tgerr.New(400, "PREMIUM_GIFT_CODE_INVALID")
-	}
-	if utf8.RuneCountInString(purpose.PrizeDescription) > 128 {
-		return domain.StarsPurchaseForm{}, tgerr.New(400, "PRIZE_DESCRIPTION_INVALID")
-	}
-	plan, err := r.deps.Premium.Plan(ctx, option.Months)
-	if err != nil {
-		return domain.StarsPurchaseForm{}, premiumPaymentErr(err)
-	}
-	// Канал-буст-пир: вызывающий — активный админ с правом постинга.
-	boostPeer, err := r.starsGiveawayAdminChannel(ctx, userID, purpose.BoostPeer)
-	if err != nil {
-		return domain.StarsPurchaseForm{}, err
-	}
-	additional := make([]domain.Peer, 0, len(purpose.AdditionalPeers))
-	for _, peer := range purpose.AdditionalPeers {
-		resolved, err := r.starsGiveawayAdminChannel(ctx, userID, peer)
-		if err != nil {
-			return domain.StarsPurchaseForm{}, err
-		}
-		if resolved.ID == boostPeer.ID {
-			return domain.StarsPurchaseForm{}, tgerr.New(400, "ARGUMENT_INVALID")
-		}
-		additional = append(additional, resolved)
-	}
-	countries := make([]string, 0, len(purpose.CountriesISO2))
-	for _, country := range purpose.CountriesISO2 {
-		code := strings.ToUpper(strings.TrimSpace(country))
-		if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
-			return domain.StarsPurchaseForm{}, tgerr.New(400, "GIVEAWAY_INVALID")
-		}
-		countries = append(countries, code)
-	}
-	now := int(r.clock.Now().Unix())
-	if purpose.UntilDate <= now || purpose.UntilDate > now+7*24*60*60 || purpose.RandomID == 0 {
-		return domain.StarsPurchaseForm{}, tgerr.New(400, "GIVEAWAY_INVALID")
-	}
-	// Цена: для fiat — план × участники в валюте плана; для XTR —
-	// amount_stars плана × участники.
-	starsTotal := option.Amount
-	if !premiumGiveawayOptionIsStars(option) {
-		if purpose.Currency != plan.EffectiveFiatCurrency() || option.Currency != purpose.Currency ||
-			option.Amount != plan.EffectiveFiatAmount()*int64(option.Users) {
-			return domain.StarsPurchaseForm{}, starsFormAmountMismatchErr()
-		}
-	} else {
-		if plan.AmountStars <= 0 || option.Amount != plan.AmountStars*int64(option.Users) {
-			return domain.StarsPurchaseForm{}, starsFormAmountMismatchErr()
-		}
-		starsTotal = option.Amount
-	}
-	return domain.StarsPurchaseForm{
-		Kind:    domain.StarsPurchasePremiumGiveaway,
-		BuyerUserID: userID,
-		Giveaway: &domain.StarsGiveawayPurchase{
-			BoostPeer: boostPeer, AdditionalPeers: additional, CountriesISO2: countries,
-			PrizeDescription: purpose.PrizeDescription, RandomID: purpose.RandomID,
-			UntilDate: purpose.UntilDate, Users: option.Users, Months: plan.Months,
-		},
-		Stars: starsTotal, Currency: option.Currency, Amount: option.Amount,
-		IssuedAt: 0, ExpiresAt: 0,
-	}, nil
+        if invoice == nil || r.deps.Premium == nil || r.deps.Stars == nil {
+                return domain.StarsPurchaseForm{}, tgerr.New(400, "PREMIUM_GIFT_CODE_INVALID")
+        }
+        purpose := invoice.Purpose.(*tg.InputStorePaymentPremiumGiveaway)
+        option := invoice.Option
+        if option.Users <= 0 || option.Users > 10000 || option.Months <= 0 || option.Amount <= 0 || option.Currency == "" {
+                return domain.StarsPurchaseForm{}, tgerr.New(400, "PREMIUM_GIFT_CODE_INVALID")
+        }
+        if utf8.RuneCountInString(purpose.PrizeDescription) > 128 {
+                return domain.StarsPurchaseForm{}, tgerr.New(400, "PRIZE_DESCRIPTION_INVALID")
+        }
+        plan, err := r.deps.Premium.Plan(ctx, option.Months)
+        if err != nil {
+                return domain.StarsPurchaseForm{}, premiumPaymentErr(err)
+        }
+        // Канал-буст-пир: вызывающий — активный админ с правом постинга.
+        boostPeer, err := r.starsGiveawayAdminChannel(ctx, userID, purpose.BoostPeer)
+        if err != nil {
+                return domain.StarsPurchaseForm{}, err
+        }
+        additional := make([]domain.Peer, 0, len(purpose.AdditionalPeers))
+        for _, peer := range purpose.AdditionalPeers {
+                resolved, err := r.starsGiveawayAdminChannel(ctx, userID, peer)
+                if err != nil {
+                        return domain.StarsPurchaseForm{}, err
+                }
+                if resolved.ID == boostPeer.ID {
+                        return domain.StarsPurchaseForm{}, tgerr.New(400, "ARGUMENT_INVALID")
+                }
+                additional = append(additional, resolved)
+        }
+        countries := make([]string, 0, len(purpose.CountriesISO2))
+        for _, country := range purpose.CountriesISO2 {
+                code := strings.ToUpper(strings.TrimSpace(country))
+                if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+                        return domain.StarsPurchaseForm{}, tgerr.New(400, "GIVEAWAY_INVALID")
+                }
+                countries = append(countries, code)
+        }
+        now := int(r.clock.Now().Unix())
+        if purpose.UntilDate <= now || purpose.UntilDate > now+7*24*60*60 || purpose.RandomID == 0 {
+                return domain.StarsPurchaseForm{}, tgerr.New(400, "GIVEAWAY_INVALID")
+        }
+        // Цена: для fiat — план × участники в валюте плана; для XTR —
+        // amount_stars плана × участники.
+        starsTotal := option.Amount
+        if !premiumGiveawayOptionIsStars(option) {
+                if purpose.Currency != plan.EffectiveFiatCurrency() || option.Currency != purpose.Currency ||
+                        option.Amount != plan.EffectiveFiatAmount()*int64(option.Users) {
+                        return domain.StarsPurchaseForm{}, starsFormAmountMismatchErr()
+                }
+        } else {
+                if plan.AmountStars <= 0 || option.Amount != plan.AmountStars*int64(option.Users) {
+                        return domain.StarsPurchaseForm{}, starsFormAmountMismatchErr()
+                }
+                starsTotal = option.Amount
+        }
+        return domain.StarsPurchaseForm{
+                Kind:    domain.StarsPurchasePremiumGiveaway,
+                BuyerUserID: userID,
+                Giveaway: &domain.StarsGiveawayPurchase{
+                        BoostPeer: boostPeer, AdditionalPeers: additional, CountriesISO2: countries,
+                        PrizeDescription: purpose.PrizeDescription, RandomID: purpose.RandomID,
+                        UntilDate: purpose.UntilDate, Users: option.Users, Months: plan.Months,
+                },
+                Stars: starsTotal, Currency: option.Currency, Amount: option.Amount,
+                IssuedAt: 0, ExpiresAt: 0,
+        }, nil
 }
 
 // premiumGiveawayPaymentForm выпускает форму оплаты розыгрыша.
 // Fiat — нативная форма без URL (ввод карты в клиенте), XTR — paymentFormStars.
 func (r *Router) premiumGiveawayPaymentForm(ctx context.Context, userID int64, invoice *tg.InputInvoicePremiumGiftCode) (tg.PaymentsPaymentFormClass, error) {
-	form, err := r.resolvePremiumGiveawayInvoice(ctx, userID, invoice)
-	if err != nil {
-		return nil, err
-	}
-	service, ok := r.deps.Stars.(starsPurchaseService)
-	if !ok {
-		return nil, notImplementedErr()
-	}
-	now := int(r.clock.Now().Unix())
-	persisted, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
-		Kind: form.Kind, BuyerUserID: form.BuyerUserID, Giveaway: form.Giveaway,
-		Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
-		IssuedAt: now, ExpiresAt: now + 600,
-	})
-	if err != nil {
-		return nil, starsPurchaseErr(err)
-	}
-	botID := r.paymentsServicerBotID()
-	users := []domain.User{domain.PremiumBotUser()}
-	title := "Premium giveaway"
-	description := fmt.Sprintf("Giveaway: %d winners, %d months of %s each.", form.Giveaway.Users, form.Giveaway.Months, branding.ProductName())
-	if premiumGiveawayOptionIsStars(invoice.Option) {
-		return &tg.PaymentsPaymentFormStars{
-			FormID: persisted.FormID, BotID: botID, Title: title,
-			Description: description,
-			Invoice: tg.Invoice{
-				Currency: domain.PremiumCurrencyStars,
-				Prices:   []tg.LabeledPrice{{Label: title, Amount: persisted.Amount}},
-			},
-			Users: tgUsersForViewer(userID, users),
-		}, nil
-	}
-	return r.fiatStarsPaymentForm(ctx, userID, domain.StarsPurchaseForm{
-		FormID: persisted.FormID, Currency: persisted.Currency, Amount: persisted.Amount,
-	}, title, description, users), nil
+        form, err := r.resolvePremiumGiveawayInvoice(ctx, userID, invoice)
+        if err != nil {
+                return nil, err
+        }
+        service, ok := r.deps.Stars.(starsPurchaseService)
+        if !ok {
+                return nil, notImplementedErr()
+        }
+        now := int(r.clock.Now().Unix())
+        persisted, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
+                Kind: form.Kind, BuyerUserID: form.BuyerUserID, Giveaway: form.Giveaway,
+                Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
+                IssuedAt: now, ExpiresAt: now + 600,
+        })
+        if err != nil {
+                return nil, starsPurchaseErr(err)
+        }
+        botID := r.paymentsServicerBotID()
+        users := []domain.User{domain.PremiumBotUser()}
+        title := "Premium giveaway"
+        description := fmt.Sprintf("Giveaway: %d winners, %d months of %s each.", form.Giveaway.Users, form.Giveaway.Months, branding.ProductName())
+        if premiumGiveawayOptionIsStars(invoice.Option) {
+                return &tg.PaymentsPaymentFormStars{
+                        FormID: persisted.FormID, BotID: botID, Title: title,
+                        Description: description,
+                        Invoice: tg.Invoice{
+                                Currency: domain.PremiumCurrencyStars,
+                                Prices:   []tg.LabeledPrice{{Label: title, Amount: persisted.Amount}},
+                        },
+                        Users: tgUsersForViewer(userID, users),
+                }, nil
+        }
+        return r.fiatStarsPaymentForm(ctx, userID, domain.StarsPurchaseForm{
+                FormID: persisted.FormID, Currency: persisted.Currency, Amount: persisted.Amount,
+        }, title, description, users), nil
 }
 
 // settlePremiumGiveawayFiat — фиатная оплата розыгрыша (sendPaymentForm).
 func (r *Router) settlePremiumGiveawayFiat(ctx context.Context, userID, formID int64, invoice *tg.InputInvoicePremiumGiftCode) (tg.PaymentsPaymentResultClass, error) {
-	if formID == 0 {
-		return nil, formIDEmptyErr()
-	}
-	form, err := r.resolvePremiumGiveawayInvoice(ctx, userID, invoice)
-	if err != nil {
-		return nil, err
-	}
-	service, ok := r.deps.Stars.(starsPurchaseService)
-	if !ok {
-		return nil, notImplementedErr()
-	}
-	result, err := service.Purchase(ctx, domain.StarsPurchaseRequest{
-		StarsPurchaseForm: domain.StarsPurchaseForm{
-			FormID: formID, Kind: domain.StarsPurchasePremiumGiveaway, BuyerUserID: userID,
-			Giveaway: form.Giveaway, Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
-		},
-		Date: int(r.clock.Now().Unix()), OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
-		OriginSessionID: sessionIDOrZero(ctx),
-	})
-	if err != nil {
-		if errors.Is(err, domain.ErrChannelInvalid) || errors.Is(err, domain.ErrChannelPrivate) ||
-			errors.Is(err, domain.ErrChannelWriteForbidden) || errors.Is(err, domain.ErrChannelAdminRequired) ||
-			errors.Is(err, domain.ErrMessageRandomIDDuplicate) {
-			return nil, channelInvalidErr(err)
-		}
-		return nil, starsPurchaseErr(err)
-	}
-	updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, result.ChannelSend, 0, newViewerPeerCache(r))
-	if updates == nil {
-		updates = &tg.Updates{Date: int(r.clock.Now().Unix())}
-	}
-	if !result.Duplicate {
-		r.enqueueChannelMessageFanout(ctx, userID, result.ChannelSend, nil)
-		r.pushChannelDiscussionUpdate(ctx, userID, result.ChannelSend.Discussion)
-		// Квитанция об оплате в чате Premium Bot.
-		r.sendPremiumBotPaymentReceipt(ctx, userID, form.Currency, form.Amount)
-	}
-	return &tg.PaymentsPaymentResult{Updates: updates}, nil
+        if formID == 0 {
+                return nil, formIDEmptyErr()
+        }
+        form, err := r.resolvePremiumGiveawayInvoice(ctx, userID, invoice)
+        if err != nil {
+                return nil, err
+        }
+        service, ok := r.deps.Stars.(starsPurchaseService)
+        if !ok {
+                return nil, notImplementedErr()
+        }
+        result, err := service.Purchase(ctx, domain.StarsPurchaseRequest{
+                StarsPurchaseForm: domain.StarsPurchaseForm{
+                        FormID: formID, Kind: domain.StarsPurchasePremiumGiveaway, BuyerUserID: userID,
+                        Giveaway: form.Giveaway, Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
+                },
+                Date: int(r.clock.Now().Unix()), OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
+                OriginSessionID: sessionIDOrZero(ctx),
+        })
+        if err != nil {
+                if errors.Is(err, domain.ErrChannelInvalid) || errors.Is(err, domain.ErrChannelPrivate) ||
+                        errors.Is(err, domain.ErrChannelWriteForbidden) || errors.Is(err, domain.ErrChannelAdminRequired) ||
+                        errors.Is(err, domain.ErrMessageRandomIDDuplicate) {
+                        return nil, channelInvalidErr(err)
+                }
+                return nil, starsPurchaseErr(err)
+        }
+        updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, result.ChannelSend, 0, newViewerPeerCache(r))
+        if updates == nil {
+                updates = &tg.Updates{Date: int(r.clock.Now().Unix())}
+        }
+        if !result.Duplicate {
+                r.enqueueChannelMessageFanout(ctx, userID, result.ChannelSend, nil)
+                r.pushChannelDiscussionUpdate(ctx, userID, result.ChannelSend.Discussion)
+                // Квитанция об оплате в чате Premium Bot.
+                r.sendPremiumBotPaymentReceipt(ctx, userID, form.Currency, form.Amount)
+        }
+        return &tg.PaymentsPaymentResult{Updates: updates}, nil
 }
 
 // settlePremiumGiveawayStars — звёздная оплата розыгрыша (sendStarsForm).
 func (r *Router) settlePremiumGiveawayStars(ctx context.Context, userID, formID int64, invoice *tg.InputInvoicePremiumGiftCode) (tg.PaymentsPaymentResultClass, error) {
-	if formID == 0 {
-		return nil, formIDEmptyErr()
-	}
-	form, err := r.resolvePremiumGiveawayInvoice(ctx, userID, invoice)
-	if err != nil {
-		return nil, err
-	}
-	if form.Currency != domain.PremiumCurrencyStars {
-		return nil, tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
-	}
-	service, ok := r.deps.Stars.(starsPurchaseService)
-	if !ok {
-		return nil, notImplementedErr()
-	}
-	result, err := service.Purchase(ctx, domain.StarsPurchaseRequest{
-		StarsPurchaseForm: domain.StarsPurchaseForm{
-			FormID: formID, Kind: domain.StarsPurchasePremiumGiveaway, BuyerUserID: userID,
-			Giveaway: form.Giveaway, Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
-		},
-		Date: int(r.clock.Now().Unix()), OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
-		OriginSessionID: sessionIDOrZero(ctx),
-	})
-	if err != nil {
-		if errors.Is(err, domain.ErrChannelInvalid) || errors.Is(err, domain.ErrChannelPrivate) ||
-			errors.Is(err, domain.ErrChannelWriteForbidden) || errors.Is(err, domain.ErrChannelAdminRequired) ||
-			errors.Is(err, domain.ErrMessageRandomIDDuplicate) {
-			return nil, channelInvalidErr(err)
-		}
-		return nil, starsPurchaseErr(err)
-	}
-	updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, result.ChannelSend, 0, newViewerPeerCache(r))
-	if updates == nil {
-		updates = &tg.Updates{Date: int(r.clock.Now().Unix())}
-	}
-	if !result.Duplicate {
-		r.enqueueChannelMessageFanout(ctx, userID, result.ChannelSend, nil)
-		r.pushChannelDiscussionUpdate(ctx, userID, result.ChannelSend.Discussion)
-		appendStarGiftBalanceUpdate(updates, domain.StarGiftCurrencyStars, result.Balance.Balance)
-	}
-	return &tg.PaymentsPaymentResult{Updates: updates}, nil
+        if formID == 0 {
+                return nil, formIDEmptyErr()
+        }
+        form, err := r.resolvePremiumGiveawayInvoice(ctx, userID, invoice)
+        if err != nil {
+                return nil, err
+        }
+        if form.Currency != domain.PremiumCurrencyStars {
+                return nil, tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
+        }
+        service, ok := r.deps.Stars.(starsPurchaseService)
+        if !ok {
+                return nil, notImplementedErr()
+        }
+        result, err := service.Purchase(ctx, domain.StarsPurchaseRequest{
+                StarsPurchaseForm: domain.StarsPurchaseForm{
+                        FormID: formID, Kind: domain.StarsPurchasePremiumGiveaway, BuyerUserID: userID,
+                        Giveaway: form.Giveaway, Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
+                },
+                Date: int(r.clock.Now().Unix()), OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
+                OriginSessionID: sessionIDOrZero(ctx),
+        })
+        if err != nil {
+                if errors.Is(err, domain.ErrChannelInvalid) || errors.Is(err, domain.ErrChannelPrivate) ||
+                        errors.Is(err, domain.ErrChannelWriteForbidden) || errors.Is(err, domain.ErrChannelAdminRequired) ||
+                        errors.Is(err, domain.ErrMessageRandomIDDuplicate) {
+                        return nil, channelInvalidErr(err)
+                }
+                return nil, starsPurchaseErr(err)
+        }
+        updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, result.ChannelSend, 0, newViewerPeerCache(r))
+        if updates == nil {
+                updates = &tg.Updates{Date: int(r.clock.Now().Unix())}
+        }
+        if !result.Duplicate {
+                r.enqueueChannelMessageFanout(ctx, userID, result.ChannelSend, nil)
+                r.pushChannelDiscussionUpdate(ctx, userID, result.ChannelSend.Discussion)
+                appendStarGiftBalanceUpdate(updates, domain.StarGiftCurrencyStars, result.Balance.Balance)
+        }
+        return &tg.PaymentsPaymentResult{Updates: updates}, nil
 }
 
 // onPaymentsCheckGiftCode — payments.checkGiftCode: статус гифткода.
+// Сначала проверяются коды команды /premium is_giftcode (раунд 60,
+// premium_gift_codes), затем — коды розыгрышей и premium-бота (раунд 56,
+// gift_codes).
 func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCheckGiftCodeRequest) (*tg.PaymentsCheckedGiftCode, error) {
-	userID, _, err := r.currentUserID(ctx)
-	if err != nil {
-		return nil, internalErr()
-	}
-	if req == nil || req.Slug == "" {
-		return nil, giftSlugInvalidErr()
-	}
-	if r.deps.GiftCodes == nil {
-		return nil, notImplementedErr()
-	}
-	code, found, err := r.deps.GiftCodes.GiftCode(ctx, req.Slug)
-	if err != nil {
-		return nil, internalErr()
-	}
-	if !found {
-		return nil, giftSlugInvalidErr()
-	}
-	if code.Used() {
-		return nil, giftSlugExpiredErr()
-	}
-	out := &tg.PaymentsCheckedGiftCode{
-		Date: code.CreatedAt, Days: code.Days,
-		Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
-	}
-	if code.ViaGiveaway {
-		out.ViaGiveaway = true
-	}
-	if code.GiveawayMsgID > 0 {
-		out.SetGiveawayMsgID(code.GiveawayMsgID)
-		out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeChannel, ID: code.ChannelID}))
-	} else if code.CreatorUserID > 0 {
-		out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: code.CreatorUserID}))
-	}
-	if code.UsedByUserID > 0 {
-		out.SetToID(code.UsedByUserID)
-		out.SetUsedDate(code.UsedAt)
-		if viewer, found, findErr := r.deps.Users.ByID(ctx, userID, code.UsedByUserID); findErr == nil && found {
-			out.Users = tgUsersForViewer(userID, []domain.User{viewer})
-		}
-	}
-	return out, nil
+        userID, _, err := r.currentUserID(ctx)
+        if err != nil {
+                return nil, internalErr()
+        }
+        if req == nil || req.Slug == "" {
+                return nil, giftSlugInvalidErr()
+        }
+        // Раунд 60: коды, выпущенные командой /premium (is_giftcode=true).
+        if r.deps.Premium != nil {
+                if premiumCode, found, findErr := r.deps.Premium.GiftCode(ctx, req.Slug); findErr == nil && found && premiumCode.Slug == req.Slug {
+                        out := &tg.PaymentsCheckedGiftCode{
+                                Date: premiumCode.CreatedAt, Days: domain.PremiumGiftStickerDays(premiumCode.Months),
+                                Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
+                        }
+                        if premiumCode.RedeemedBy > 0 {
+                                out.SetUsedDate(premiumCode.RedeemedAt)
+                                out.SetToID(premiumCode.RedeemedBy)
+                        }
+                        out.Users = tgUsersForViewer(userID, r.domainUsersForIDs(ctx, userID, premiumGiftCodeUsers(premiumCode, userID)))
+                        return out, nil
+                }
+        }
+        if r.deps.GiftCodes == nil {
+                return nil, notImplementedErr()
+        }
+        code, found, err := r.deps.GiftCodes.GiftCode(ctx, req.Slug)
+        if err != nil {
+                return nil, internalErr()
+        }
+        if !found {
+                return nil, giftSlugInvalidErr()
+        }
+        if code.Used() {
+                return nil, giftSlugExpiredErr()
+        }
+        out := &tg.PaymentsCheckedGiftCode{
+                Date: code.CreatedAt, Days: code.Days,
+                Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
+        }
+        if code.ViaGiveaway {
+                out.ViaGiveaway = true
+        }
+        if code.GiveawayMsgID > 0 {
+                out.SetGiveawayMsgID(code.GiveawayMsgID)
+                out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeChannel, ID: code.ChannelID}))
+        } else if code.CreatorUserID > 0 {
+                out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: code.CreatorUserID}))
+        }
+        if code.UsedByUserID > 0 {
+                out.SetToID(code.UsedByUserID)
+                out.SetUsedDate(code.UsedAt)
+                if viewer, found, findErr := r.deps.Users.ByID(ctx, userID, code.UsedByUserID); findErr == nil && found {
+                        out.Users = tgUsersForViewer(userID, []domain.User{viewer})
+                }
+        }
+        return out, nil
 }
 
 // onPaymentsApplyGiftCode — payments.applyGiftCode: активация гифткода.
@@ -307,49 +325,86 @@ func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCh
 // отклоняются). Активный Premium до код возвращает
 // PREMIUM_SUB_ACTIVE_UNTIL_<unixtime>.
 func (r *Router) onPaymentsApplyGiftCode(ctx context.Context, req *tg.PaymentsApplyGiftCodeRequest) (tg.UpdatesClass, error) {
-	userID, _, err := r.currentUserID(ctx)
-	if err != nil {
-		return nil, internalErr()
-	}
-	if req == nil || req.Slug == "" {
-		return nil, giftSlugInvalidErr()
-	}
-	if r.deps.GiftCodes == nil {
-		return nil, notImplementedErr()
-	}
-	// Только пользователи и служебные боты.
-	if r.userIsBot(ctx, userID) && !domain.IsSystemUserID(userID) {
-		return nil, tgerr.New(400, "GIFTCODE_NOT_ALLOWED")
-	}
-	viewer, found, err := r.deps.Users.ByID(ctx, userID, userID)
-	if err != nil {
-		return nil, internalErr()
-	}
-	if !found {
-		return nil, userIDInvalidErr()
-	}
-	now := int(r.clock.Now().Unix())
-	if viewer.PremiumUntil > now {
-		return nil, tgerr.New(420, fmt.Sprintf("PREMIUM_SUB_ACTIVE_UNTIL_%d", viewer.PremiumUntil))
-	}
-	_, user, err := r.deps.GiftCodes.UseGiftCode(ctx, req.Slug, userID, now)
-	if err != nil {
-		switch {
-		case errors.Is(err, domain.ErrGiftCodeUsed):
-			return nil, giftSlugExpiredErr()
-		default:
-			return nil, giftSlugInvalidErr()
-		}
-	}
-	r.invalidatePremiumUserCaches(ctx, user.ID)
-	r.invalidateRPCProjectionForUser(user.ID)
-	r.pushPremiumStatusUpdate(ctx, user)
-	updates := emptyGiftUpdates(int64(now))
-	// updateUser с продлённым premium — клиентам пересчитать статус.
-	updates.Updates = append(updates.Updates, &tg.UpdateUser{UserID: user.ID})
-	updates.Users = tgUsersForViewer(userID, []domain.User{user})
-	return updates, nil
+        userID, _, err := r.currentUserID(ctx)
+        if err != nil {
+                return nil, internalErr()
+        }
+        if req == nil || req.Slug == "" {
+                return nil, giftSlugInvalidErr()
+        }
+        if r.deps.GiftCodes == nil {
+                return nil, notImplementedErr()
+        }
+        // Только пользователи и служебные боты.
+        if r.userIsBot(ctx, userID) && !domain.IsSystemUserID(userID) {
+                return nil, tgerr.New(400, "GIFTCODE_NOT_ALLOWED")
+        }
+        viewer, found, err := r.deps.Users.ByID(ctx, userID, userID)
+        if err != nil {
+                return nil, internalErr()
+        }
+        if !found {
+                return nil, userIDInvalidErr()
+        }
+        now := int(r.clock.Now().Unix())
+        if viewer.PremiumUntil > now {
+                return nil, tgerr.New(420, fmt.Sprintf("PREMIUM_SUB_ACTIVE_UNTIL_%d", viewer.PremiumUntil))
+        }
+        // Раунд 60: сначала пробуем код команды /premium (is_giftcode=true).
+        // PREMIUM_GIFT_CODE_INVALID означает «в новом хранилище кода нет» —
+        // падаем в легаси-хранилище розыгрышей/premium-бота.
+        if r.deps.Premium != nil {
+                entitlement, user, redeemErr := r.deps.Premium.RedeemGiftCode(ctx, domain.PremiumGiftCodeRedeemRequest{
+                        Slug: req.Slug, RedeemBy: userID, Date: now,
+                })
+                switch {
+                case redeemErr == nil:
+                        _ = entitlement
+                        r.invalidatePremiumUserCaches(ctx, user.ID)
+                        r.invalidateRPCProjectionForUser(user.ID)
+                        r.pushPremiumStatusUpdate(ctx, user)
+                        updates := emptyGiftUpdates(int64(now))
+                        // updateUser с продлённым premium — клиентам пересчитать статус.
+                        updates.Updates = append(updates.Updates, &tg.UpdateUser{UserID: user.ID})
+                        updates.Users = tgUsersForViewer(userID, []domain.User{user})
+                        return updates, nil
+                case errors.Is(redeemErr, domain.ErrPremiumGiftCodeRedeemed):
+                        return nil, giftSlugExpiredErr()
+                case errors.Is(redeemErr, domain.ErrPremiumRecipientInvalid):
+                        return nil, tgerr.New(400, "GIFTCODE_NOT_ALLOWED")
+                }
+        }
+        _, user, err := r.deps.GiftCodes.UseGiftCode(ctx, req.Slug, userID, now)
+        if err != nil {
+                switch {
+                case errors.Is(err, domain.ErrGiftCodeUsed):
+                        return nil, giftSlugExpiredErr()
+                default:
+                        return nil, giftSlugInvalidErr()
+                }
+        }
+        r.invalidatePremiumUserCaches(ctx, user.ID)
+        r.invalidateRPCProjectionForUser(user.ID)
+        r.pushPremiumStatusUpdate(ctx, user)
+        updates := emptyGiftUpdates(int64(now))
+        // updateUser с продлённым premium — клиентам пересчитать статус.
+        updates.Updates = append(updates.Updates, &tg.UpdateUser{UserID: user.ID})
+        updates.Users = tgUsersForViewer(userID, []domain.User{user})
+        return updates, nil
 }
 
 func giftSlugInvalidErr() error  { return tgerr.New(400, "GIFT_SLUG_INVALID") }
 func giftSlugExpiredErr() error  { return tgerr.New(400, "GIFT_SLUG_EXPIRED") }
+
+// premiumGiftCodeUsers lists the accounts worth projecting for a checked
+// /premium gift code: the redeemer (if any) and the viewer itself.
+func premiumGiftCodeUsers(code domain.PremiumGiftCode, viewerID int64) []int64 {
+        ids := make([]int64, 0, 2)
+        if code.RedeemedBy > 0 {
+                ids = append(ids, code.RedeemedBy)
+        }
+        if viewerID > 0 && viewerID != code.RedeemedBy {
+                ids = append(ids, viewerID)
+        }
+        return ids
+}

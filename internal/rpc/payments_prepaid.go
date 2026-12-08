@@ -139,12 +139,12 @@ func (r *Router) onPaymentsLaunchPrepaidGiveaway(ctx context.Context, req *tg.Pa
 	}
 	store, ok := r.deps.Channels.(interface {
 		ListPrepaidGiveaways(ctx context.Context, channelID int64, status domain.PrepaidGiveawayStatus, limit int) ([]domain.ChannelPrepaidGiveaway, error)
-		getPrepaidGiveawayByID(ctx context.Context, giveawayID int64) (domain.ChannelPrepaidGiveaway, error)
+		GetPrepaidGiveawayByID(ctx context.Context, giveawayID int64) (domain.ChannelPrepaidGiveaway, error)
 	})
 	if !ok {
 		return nil, notImplementedErr()
 	}
-	prepaid, err := store.getPrepaidGiveawayByID(ctx, req.GiveawayID)
+	prepaid, err := store.GetPrepaidGiveawayByID(ctx, req.GiveawayID)
 	if err != nil {
 		return nil, prepaidGiveawayUnavailableErr()
 	}

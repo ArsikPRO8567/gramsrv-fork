@@ -39,6 +39,7 @@ import (
         "telesrv/internal/app/dialogs"
         ephemeralapp "telesrv/internal/app/ephemeral"
         filesapp "telesrv/internal/app/files"
+        giveawaysapp "telesrv/internal/app/giveaways"
         groupcallsapp "telesrv/internal/app/groupcalls"
         "telesrv/internal/app/help"
         "telesrv/internal/app/langpack"
@@ -715,7 +716,10 @@ func run(logger *zap.Logger) error {
         chatlistStore := postgres.NewChatlistStore(pool)
         messageStore := postgres.NewMessageStore(pool,
                 postgres.WithMessageAllocators(boxIDAllocator),
-                postgres.WithMessageLogger(logger.Named("store").Named("messages")))
+                postgres.WithMessageLogger(logger.Named("store").Named("messages")),
+                // Доля получателя платного сообщения в промилле (раунд 42,
+                // stars_paid_message_commission_permille): остаток — комиссия сервера.
+                postgres.WithPaidMessageCommissionPermille(cfg.StarsPaidMessageCommissionPermille))
         broadcastStore := postgres.NewBroadcastStore(pool)
         broadcastService := broadcastapp.NewService(broadcastStore, messageStore, logger.Named("app").Named("broadcast"))
         // 共享频道行/成员缓存 + 统一 read-model LISTEN/NOTIFY 实时失效：消除高频「逐 RPC
@@ -730,7 +734,10 @@ func run(logger *zap.Logger) error {
                 postgres.WithChannelRowCache(channelRowCache),
                 postgres.WithChannelMemberCache(channelMemberCache),
                 postgres.WithChannelDialogCache(channelDialogCache),
-                postgres.WithChannelBoostCache(channelBoostCache))
+                postgres.WithChannelBoostCache(channelBoostCache),
+                // Та же доля канала в платных сообщениях (Direct Messages) и
+                // платежах за предложенные посты (раунд 42).
+                postgres.WithChannelPaidMessageCommissionPermille(cfg.StarsPaidMessageCommissionPermille))
         communityStore := postgres.NewCommunityStore(pool, channelIDAllocator, channelMessageIDAllocator)
         pollStore := postgres.NewPollStore(pool)
         mediaStore := postgres.NewMediaStore(pool)
@@ -1070,6 +1077,10 @@ func run(logger *zap.Logger) error {
         starsService := stars.NewService(starsStore,
                 stars.WithStartingGrant(cfg.StarsStartingGrant),
                 stars.WithPurchaseStore(starsPurchaseStore))
+        // Раунд 56: рабочие реквизиты карт, сохранённые реквизиты, варианты покупки
+        // звёзд и гифткоды Premium.
+        paymentCardsStore := postgres.NewPaymentCardsStore(pool)
+        giftCodesStore := postgres.NewGiftCodesStore(pool)
         premiumStore := postgres.NewPremiumStore(pool, messageStore, cfg.PremiumBotUserID)
         if err := premiumStore.EnsurePremiumBotIdentity(ctx, cfg.PremiumBotUsername); err != nil {
                 return fmt.Errorf("configure Premium bot: %w", err)
@@ -1083,6 +1094,8 @@ func run(logger *zap.Logger) error {
                 return fmt.Errorf("sync Premium plans: %w", err)
         }
         botsService.SetPremium(premiumService)
+        // Раунд 60: выпуск гифткодов для /premium <месяцы> is_giftcode.
+        botsService.SetGiftCodes(postgres.NewGiftCodesStore(pool))
         starGiftStore := postgres.NewStarGiftStore(pool)
         starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
                 TransferStars: cfg.StarGiftTransferStars, DropOriginalDetailsStars: cfg.StarGiftDropOriginalDetailsStars,
@@ -1107,6 +1120,18 @@ func run(logger *zap.Logger) error {
                         StarsMax: cfg.StarGiftResellMaxStars,
                         TonMin:   cfg.StarGiftResellMinTon,
                         TonMax:   cfg.StarGiftResellMaxTon,
+                }),
+                // Раунд 45: paths store-уровня (награды аукциона) оценивают
+                // приватность получателя (privacyKeyStarGiftsAutoSave + исключения),
+                // чтобы флаг saved сервисного сообщения совпадал с агрегатным
+                // unsaved. Оценка зеркалит rpc.starGiftRecipientUnsaved.
+                postgres.WithStarGiftRecipientUnsavedEvaluator(func(senderUserID int64, recipient domain.Peer) bool {
+                        if recipient.Type != domain.PeerTypeUser || recipient.ID == 0 ||
+                                senderUserID == 0 || senderUserID == recipient.ID {
+                                return false
+                        }
+                        allowed, err := privacyService.CanSee(context.Background(), recipient.ID, senderUserID, domain.PrivacyKeyStarGiftsAutoSave)
+                        return err == nil && !allowed
                 }))
         starGiftWithdrawalProvider, err := stargifts.NewLocalWithdrawalProvider(cfg.PublicBaseURL)
         if err != nil {
@@ -1310,6 +1335,7 @@ func run(logger *zap.Logger) error {
                 GroupCallMaxParticipants: cfg.GroupCallMaxParticipants,
                 RtmpIngestURL:            cfg.LiveStreamRtmpURL,
                 PublicBaseURL:            cfg.PublicBaseURL,
+                PaymentTokenizeURL:       cfg.PaymentTokenizeURL,
                 UpdatePublicURL:          cfg.UpdatePublicURL,
                 PublicAppScheme:          cfg.PublicAppScheme,
                 PublicAppLinkBase:        cfg.PublicAppLinkBase,
@@ -1337,13 +1363,16 @@ func run(logger *zap.Logger) error {
                                 cfg.StarGiftResellMinTon, cfg.StarGiftResellMaxTon,
                                 1000-cfg.StarGiftStarsCommissionPermille, 1000-cfg.StarGiftTONCommissionPermille),
                         help.WithAccountFreezeProvider(adminService)),
-                AppUpdates:              appUpdateResolver,
-                AccountFreeze:           adminService,
-                AICompose:               aiComposeService,
-                Ephemeral:               ephemeralService,
-                EphemeralPush:           ephemeralStore,
-                Moderation:              moderationService,
-                Users:                   usersService,
+                AppUpdates:    appUpdateResolver,
+                AccountFreeze: adminService,
+                AICompose:     aiComposeService,
+                Ephemeral:     ephemeralService,
+                EphemeralPush: ephemeralStore,
+                Moderation:    moderationService,
+                Users:         usersService,
+                // Раунд 45: правила дарения — флаг service_account (миграция
+                // 0200) и история приватных чатов (правило знакомства бота).
+                GiftActorRules:          userStore,
                 Usernames:               usernamesService,
                 CollectiblePhones:       collectiblePhoneStore,
                 AccountRatings:          ratingService,
@@ -1371,6 +1400,8 @@ func run(logger *zap.Logger) error {
                 SecretChats:             secretChatService,
                 Stars:                   starsService,
                 Premium:                 premiumService,
+                PaymentCards:            paymentCardsStore,
+                GiftCodes:               giftCodesStore,
                 Gifts:                   giftsService,
                 Passkey:                 passkeyService,
                 Themes:                  themeService,
@@ -1415,6 +1446,7 @@ func run(logger *zap.Logger) error {
                 Photos:                 filesService,
                 Stars:                  starsService,
                 Premium:                premiumService,
+                PaymentCards:           paymentCardsStore,
                 StarsNotifier:          router,
                 UserNotifier:           router,
                 UserModerationNotifier: router,
@@ -1435,7 +1467,10 @@ func run(logger *zap.Logger) error {
                 Rating:                 ratingService,
                 Verification:           verificationService,
                 BotVerification:        botVerificationService,
-                PrepaidGiveaways:       channelStore,
+                // Раунд 54: выдача TON/звёзд + сервисные сообщения 777000.
+                BalanceGrants: giftsService,
+                GiftMessages:  messagesService,
+                ChannelGifts:  channelsService,
         })
         // The RPC edge owns the tg.* projection cache and the standard non-PTS
         // updateUser/updateChannel refresh, so committed registry mutations are
@@ -1495,6 +1530,9 @@ func run(logger *zap.Logger) error {
         // a message send.
         go verificationapp.NewNotificationWorker(verificationService, logger.Named("verification").Named("notify"),
                 cfg.VerificationNotifyInterval, cfg.VerificationNotifyBatch).Run(ctx)
+        // Раунд 56: воркер розыгрышей (звёзды + Premium) — победители, гифткоды,
+        // сервисные сообщения и итоги в канале после until_date.
+        go giveawaysapp.NewWorker(starsPurchaseStore, logger.Named("giveaways"), time.Minute, 20).Run(ctx)
         go broadcastapp.NewWorker(broadcastService, broadcastapp.WorkerConfig{
                 Interval:         cfg.BroadcastWorkerInterval,
                 Lease:            cfg.BroadcastWorkerLease,
@@ -1610,11 +1648,12 @@ func run(logger *zap.Logger) error {
                 GiftWithdrawals:   giftsService,
                 ModerationAppeals: moderationService,
                 TelegramLogin:     telegramLoginHTTPHandler,
-                PaymentForm:       router.HandlePaymentForm,
+                // Раунд 60: сервер сам выступает платёжным провайдером для dev-покупок
+                // звёзд — POST /payments/dev-stars валидирует реквизиты карты.
+                PaymentForm: router.HandlePaymentForm,
         }, logger.Named("public-web")); err != nil {
                 return fmt.Errorf("start public Web: %w", err)
         }
-
         srv := mtprotoedge.New(mtprotoedge.Options{
                 Logger:                        logger.Named("mtprotoedge"),
                 DC:                            cfg.DC,

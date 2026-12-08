@@ -47,9 +47,11 @@ func newTestHandlerWithPublicPeers(
 
 func TestDevStarsCheckoutEmitsFormBoundTelegramCredentials(t *testing.T) {
         h := newTestHandler(t, fakeResolver{}, "https://links.example.test")
+        // Некорректные form_id не рендерят страницу.
         for _, target := range []string{
                 "/payments/dev-stars",
                 "/payments/dev-stars?form_id=0",
+                "/payments/dev-stars?form_id=-70001",
                 "/payments/dev-stars?form_id=01",
                 "/payments/dev-stars?form_id=not-a-number",
         } {
@@ -60,20 +62,27 @@ func TestDevStarsCheckoutEmitsFormBoundTelegramCredentials(t *testing.T) {
                 }
         }
 
-        // Раунд 56: веб-страница оплаты удалена — оплата переходит на нативный
-        // ввод платёжных данных клиента. Маршрут /payments/dev-stars остаётся
-        // только как POST-приёмник формы (PaymentForm), поэтому GET должен
-        // оставаться 404 при любой конфигурации, пока страницу не вернут
-        // специально. Без PaymentForm не существует и POST-маршрута.
+        // Раунд 60: страница чекаута восстановлена — сервер сам выступает
+        // платёжным провайдером для dev-покупок звёзд. Валидный form_id отдаёт
+        // HTML с полями реквизитов карты; POST-приёмник (PaymentForm) без
+        // конфигурации продолжает отвечать 404.
         rr := httptest.NewRecorder()
-        h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/payments/dev-stars?form_id=-70001", nil))
-        if rr.Code != http.StatusNotFound {
-                t.Fatalf("deprecated GET dev checkout status = %d, want 404", rr.Code)
+        h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/payments/dev-stars?form_id=70001", nil))
+        if rr.Code != http.StatusOK {
+                t.Fatalf("restored GET dev checkout status = %d, want 200", rr.Code)
+        }
+        body := rr.Body.String()
+        for _, fragment := range []string{"Complete dev purchase", `id="cardholder"`, `id="number"`, `id="expiry"`, `id="cvv"`, "70001"} {
+                if !strings.Contains(body, fragment) {
+                        t.Fatalf("checkout page misses %q", fragment)
+                }
         }
         post := httptest.NewRecorder()
         h.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/payments/dev-stars", nil))
-        if post.Code != http.StatusNotFound {
-                t.Fatalf("POST dev checkout without PaymentForm status = %d, want 404", post.Code)
+        // GET-маршрут чекаута зарегистрирован всегда, поэтому без PaymentForm
+        // ServeMux отвечает 405 (метод не разрешён), а не 404.
+        if post.Code != http.StatusMethodNotAllowed && post.Code != http.StatusNotFound {
+                t.Fatalf("POST dev checkout without PaymentForm status = %d, want 405/404", post.Code)
         }
 }
 

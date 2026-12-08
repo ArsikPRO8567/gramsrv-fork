@@ -101,8 +101,8 @@ func (s *ChannelStore) ListPrepaidGiveaways(ctx context.Context, channelID int64
 	return out, pgRows.Err()
 }
 
-// getPrepaidGiveawayByID читает одну запись по публичному giveaway_id.
-func (s *ChannelStore) getPrepaidGiveawayByID(ctx context.Context, giveawayID int64) (domain.ChannelPrepaidGiveaway, error) {
+// GetPrepaidGiveawayByID читает одну запись по публичному giveaway_id.
+func (s *ChannelStore) GetPrepaidGiveawayByID(ctx context.Context, giveawayID int64) (domain.ChannelPrepaidGiveaway, error) {
 	row := s.db.QueryRow(ctx,
 		"SELECT "+prepaidGiveawayColumns+" FROM channel_prepaid_giveaways WHERE giveaway_id = $1", giveawayID)
 	g, err := scanPrepaidGiveaway(row.Scan)

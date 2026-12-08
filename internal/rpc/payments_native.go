@@ -218,6 +218,29 @@ type paymentCardInput struct {
         CardTitle string
 }
 
+// parseDevPaymentCredential распознаёт синтетический реквизит веб-чекаута
+// раунда 60: {"type":"telesrv_dev","form_id":"123"}. Возвращает form_id и
+// true, если payload имеет ровно эту форму; любой другой JSON (включая
+// карточные данные нативного ввода) — false, и дальше работает обычный
+// parsePaymentCardData.
+func parseDevPaymentCredential(dataJSON string) (int64, bool) {
+        var payload struct {
+                Type   string `json:"type"`
+                FormID string `json:"form_id"`
+        }
+        if err := json.Unmarshal([]byte(dataJSON), &payload); err != nil {
+                return 0, false
+        }
+        if payload.Type != "telesrv_dev" {
+                return 0, false
+        }
+        formID, err := strconv.ParseInt(strings.TrimSpace(payload.FormID), 10, 64)
+        if err != nil || formID <= 0 {
+                return 0, false
+        }
+        return formID, true
+}
+
 // parsePaymentCardData достаёт реквизиты карты из JSON, который клиент
 // передаёт в inputPaymentCredentials.data. Поддержаны раскладки ключей
 // Telegram Desktop и Android (card_number/number, expire/card_exp и т.д.).
@@ -364,6 +387,18 @@ func (r *Router) validatePaymentCredentials(ctx context.Context, userID int64, c
         case *tg.InputPaymentCredentials:
                 if typed == nil {
                         return paymentCardInput{}, domain.ErrPaymentCardRejected
+                }
+                // Раунд 60: синтетический реквизит веб-чекаута
+                // {type:"telesrv_dev", form_id} — сервер сам выступает платёжным
+                // провайдером. Принимается только при наличии свежей успешной
+                // серверной валидации формы (POST /payments/dev-stars): карточные
+                // данные не ходят по MTProto, приёмник обязан ссылаться на
+                // проверенную форму.
+                if formID, ok := parseDevPaymentCredential(typed.Data.Data); ok {
+                        if !r.devPaymentValidated(formID, r.clock.Now()) {
+                                return paymentCardInput{}, domain.ErrPaymentCardRejected
+                        }
+                        return paymentCardInput{}, nil
                 }
                 card, ok := parsePaymentCardData(typed.Data.Data)
                 if !ok {

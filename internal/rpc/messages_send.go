@@ -648,15 +648,27 @@ func tgPrivateMessageUpdates(event domain.UpdateEvent, msg domain.Message, rando
 }
 
 func tgGiftStarsBalanceUpdate(msg domain.Message) tg.UpdateClass {
-        if msg.Out || msg.Media == nil || msg.Media.ServiceAction == nil ||
-                msg.Media.ServiceAction.Kind != domain.MessageServiceActionGiftStars {
+        if msg.Out || msg.Media == nil || msg.Media.ServiceAction == nil {
                 return nil
         }
-        action := msg.Media.ServiceAction.GiftStars
-        if action == nil || action.BalanceAfter < 0 {
-                return nil
+        switch msg.Media.ServiceAction.Kind {
+        case domain.MessageServiceActionGiftStars:
+                action := msg.Media.ServiceAction.GiftStars
+                if action == nil || action.BalanceAfter < 0 {
+                        return nil
+                }
+                return &tg.UpdateStarsBalance{Balance: &tg.StarsAmount{Amount: action.BalanceAfter}}
+        case domain.MessageServiceActionGiftTon:
+                // Раунд 54: TON-грант от 777000 несёт пост-баланс в нанотонах — клиент
+                // различает валюту по типу amount (starsTonAmount), так же как в
+                // starsRevenueStatus/getStarsStatus.
+                action := msg.Media.ServiceAction.GiftTon
+                if action == nil || action.BalanceAfter < 0 {
+                        return nil
+                }
+                return &tg.UpdateStarsBalance{Balance: &tg.StarsTonAmount{Amount: action.BalanceAfter}}
         }
-        return &tg.UpdateStarsBalance{Balance: &tg.StarsAmount{Amount: action.BalanceAfter}}
+        return nil
 }
 
 // tgPrivateSendResultUpdates returns a complete send acknowledgement for exact

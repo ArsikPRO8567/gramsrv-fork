@@ -175,7 +175,16 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
         }
         mux := http.NewServeMux()
         mux.HandleFunc("GET /healthz", h.healthz)
+        // Раунд 60: сервер сам выступает платёжным провайдером для dev-покупок
+        // звёзд: страница чекаута с полями реквизитов карты. Валидация — POST
+        // /payments/dev-stars (rpc.HandlePaymentForm), после {ok:true} страница
+        // отдаёт payment_form_submit обратно в клиент Telegram.
         mux.HandleFunc("GET /payments/dev-stars", h.devStarsCheckout)
+        // Раунд 59: клиентская токенизация карт для нативной формы оплаты
+        // (paymentForm.native_provider="smartglocal" + native_params.tokenize_url).
+        // Путь обязан оканчиваться на .smart-glocal.com/cds/v1/tokenize/card —
+        // так его проверяет клиент Telegram Android.
+        mux.HandleFunc("POST /x.smart-glocal.com/cds/v1/tokenize/card", h.paymentCardTokenize)
         mux.HandleFunc("GET /_public/avatar/{username}/{photoID}", h.publicAvatar)
         mux.HandleFunc("GET /addstickers/{shortName}", h.addStickers)
         mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)
@@ -314,7 +323,7 @@ body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:
 func (h *handler) devStarsCheckout(w http.ResponseWriter, r *http.Request) {
         raw := strings.TrimSpace(r.URL.Query().Get("form_id"))
         formID, err := strconv.ParseInt(raw, 10, 64)
-        if err != nil || formID == 0 || raw != strconv.FormatInt(formID, 10) {
+        if err != nil || formID <= 0 || raw != strconv.FormatInt(formID, 10) {
                 http.NotFound(w, r)
                 return
         }

@@ -4,12 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -51,78 +48,11 @@ func resellPriceTooMuchErr() error { return tgerr.New(400, "RESELL_STARS_TOO_MUC
 // actual send/bid attempt must fail with STARGIFT_USAGE_LIMITED.
 func stargiftUsageLimitedErr() error { return tgerr.New(400, "STARGIFT_USAGE_LIMITED") }
 
-func devStarsTopupOptions() []tg.StarsTopupOption {
-	return []tg.StarsTopupOption{
-		{Stars: 1000, Currency: "USD", Amount: 99},
-		{Stars: 2500, Currency: "USD", Amount: 199},
-		{Stars: 5000, Currency: "USD", Amount: 399},
-	}
-}
-
-func devStarsGiftOptions() []tg.StarsGiftOption {
-	// No store_product is advertised: telesrv has no Google/Apple product and
-	// sideloaded Android clients must use the invoice checkout path.
-	return []tg.StarsGiftOption{
-		{Stars: 1000, Currency: "USD", Amount: 99},
-		{Stars: 2500, Currency: "USD", Amount: 199},
-		{Stars: 5000, Currency: "USD", Amount: 399},
-	}
-}
-
-func devStarsGiveawayOptions() []tg.StarsGiveawayOption {
-	return []tg.StarsGiveawayOption{
-		{Default: true, Stars: 1000, YearlyBoosts: 4, Currency: "USD", Amount: 99, Winners: []tg.StarsGiveawayWinnersOption{
-			{Default: true, Users: 1, PerUserStars: 1000}, {Users: 2, PerUserStars: 500},
-			{Users: 5, PerUserStars: 200}, {Users: 10, PerUserStars: 100},
-		}},
-		{Stars: 2500, YearlyBoosts: 10, Currency: "USD", Amount: 199, Winners: []tg.StarsGiveawayWinnersOption{
-			{Default: true, Users: 1, PerUserStars: 2500}, {Users: 5, PerUserStars: 500}, {Users: 10, PerUserStars: 250},
-		}},
-		{Stars: 5000, YearlyBoosts: 20, Currency: "USD", Amount: 399, Winners: []tg.StarsGiveawayWinnersOption{
-			{Default: true, Users: 1, PerUserStars: 5000}, {Users: 5, PerUserStars: 1000}, {Users: 10, PerUserStars: 500},
-		}},
-	}
-}
-
-func (r *Router) devStarsFiatPaymentForm(
-	buyerUserID int64,
-	form domain.StarsPurchaseForm,
-	title, description string,
-	users []domain.User,
-) *tg.PaymentsPaymentForm {
-	return &tg.PaymentsPaymentForm{
-		FormID: form.FormID,
-		BotID:  domain.OfficialSystemUserID,
-		Title:  title, Description: description,
-		Invoice: tg.Invoice{
-			Test: true, Currency: form.Currency,
-			Prices: []tg.LabeledPrice{{Label: branding.StarsName(), Amount: form.Amount}},
-		},
-		ProviderID: domain.OfficialSystemUserID,
-		URL: r.publicLinkQuery("payments/dev-stars", url.Values{
-			"form_id": []string{strconv.FormatInt(form.FormID, 10)},
-		}),
-		Users: tgUsersForViewer(buyerUserID, users),
-	}
-}
-
-func validDevStarsPaymentCredentials(credentials tg.InputPaymentCredentialsClass, formID int64) bool {
-	value, ok := credentials.(*tg.InputPaymentCredentials)
-	if !ok || value == nil || value.Save || formID == 0 {
-		return false
-	}
-	var payload map[string]string
-	if err := json.Unmarshal([]byte(value.Data.Data), &payload); err != nil || len(payload) != 2 {
-		return false
-	}
-	return payload["type"] == "telesrv_dev" && payload["form_id"] == strconv.FormatInt(formID, 10)
-}
-
 func (r *Router) onPaymentsGetStarsGiveawayOptions(ctx context.Context) ([]tg.StarsGiveawayOption, error) {
 	if _, _, err := r.currentUserID(ctx); err != nil {
 		return nil, internalErr()
 	}
-	return devStarsGiveawayOptions(), nil
+	return r.devStarsGiveawayOptions(ctx), nil
 }
 
 func (r *Router) onPaymentsGetGiveawayInfo(ctx context.Context, req *tg.PaymentsGetGiveawayInfoRequest) (tg.PaymentsGiveawayInfoClass, error) {
@@ -193,7 +123,7 @@ func (r *Router) onPaymentsGetStarsGiftOptions(ctx context.Context, req *tg.Paym
 			}
 		}
 	}
-	return devStarsGiftOptions(), nil
+	return r.devStarsGiftOptions(ctx), nil
 }
 
 func (r *Router) starsGiftRecipient(ctx context.Context, buyerUserID int64, input tg.InputUserClass) (domain.User, error) {
@@ -236,14 +166,18 @@ func (r *Router) ensureStarGiftRecipientExists(ctx context.Context, buyerUserID 
 	if !found || recipient.ID <= 0 || recipient.Deleted {
 		return userIDInvalidErr()
 	}
-	return nil
+	// Раунд 45: служебные аккаунты (USER_GIFT_UNAVAILABLE) и боты
+	// (PEER_ID_INVALID) не получают подарков. Знакомство бота с получателем
+	// с раунда 46 проверяется отдельно (ensureBotGiftAcquaintance, ниже по
+	// потоку — ошибка PEER_ID_INVALID).
+	return r.enforceGiftRecipientRules(ctx, buyerUserID, peer)
 }
 
-func validateStarsGiftOption(purpose *tg.InputStorePaymentStarsGift) (tg.StarsGiftOption, error) {
+func (r *Router) validateStarsGiftOption(ctx context.Context, purpose *tg.InputStorePaymentStarsGift) (tg.StarsGiftOption, error) {
 	if purpose == nil || purpose.UserID == nil || purpose.Stars <= 0 || purpose.Amount <= 0 || purpose.Currency == "" {
 		return tg.StarsGiftOption{}, starsAmountInvalidErr()
 	}
-	for _, option := range devStarsGiftOptions() {
+	for _, option := range r.devStarsGiftOptions(ctx) {
 		if option.Stars == purpose.Stars && option.Currency == purpose.Currency && option.Amount == purpose.Amount {
 			return option, nil
 		}
@@ -275,7 +209,7 @@ func (r *Router) validateStarsGiveawayPurpose(ctx context.Context, userID int64,
 	var matched tg.StarsGiveawayOption
 	var perUserStars int64
 	found := false
-	for _, option := range devStarsGiveawayOptions() {
+	for _, option := range r.devStarsGiveawayOptions(ctx) {
 		if option.Stars != purpose.Stars || option.Currency != purpose.Currency || option.Amount != purpose.Amount {
 			continue
 		}
@@ -373,7 +307,7 @@ func (r *Router) starsGiveawayPaymentForm(ctx context.Context, buyerUserID int64
 	if err != nil {
 		return nil, starsPurchaseErr(err)
 	}
-	return r.devStarsFiatPaymentForm(buyerUserID, form,
+	return r.fiatStarsPaymentForm(ctx, buyerUserID, form,
 		"Stars giveaway", "Launch a Stars giveaway",
 		[]domain.User{domain.OfficialSystemUser()}), nil
 }
@@ -492,6 +426,11 @@ func (r *Router) onPaymentsGetPaymentForm(ctx context.Context, req *tg.PaymentsG
 		return nil, internalErr()
 	}
 
+	// Раунд 56: розыгрыш Premium (inputInvoicePremiumGiftCode с purpose
+	// inputStorePaymentPremiumGiveaway) обслуживается отдельным агрегатом.
+	if inv, ok := req.Invoice.(*tg.InputInvoicePremiumGiftCode); ok && isPremiumGiveawayInvoice(inv) {
+		return r.premiumGiveawayPaymentForm(ctx, userID, inv)
+	}
 	switch inv := req.Invoice.(type) {
 	case *tg.InputInvoicePremiumGiftStars, *tg.InputInvoicePremiumGiftCode, *tg.InputInvoiceMessage:
 		return r.premiumPaymentForm(ctx, userID, inv)
@@ -559,6 +498,10 @@ func (r *Router) onPaymentsGetPaymentForm(ctx context.Context, req *tg.PaymentsG
 	if err := r.ensureStarGiftRecipientExists(ctx, userID, peer); err != nil {
 		return nil, err
 	}
+	// Раунд 46: бот дарит только «знакомым» — PEER_ID_INVALID без диалога.
+	if err := r.ensureBotGiftAcquaintance(ctx, userID, peer); err != nil {
+		return nil, err
+	}
 	gift, err := r.starGiftFromCatalog(ctx, inv.GiftID)
 	if err != nil {
 		return nil, err
@@ -618,6 +561,14 @@ func (r *Router) onPaymentsValidateRequestedInfo(ctx context.Context, req *tg.Pa
 		return nil, internalErr()
 	}
 	if inv, ok := req.Invoice.(*tg.InputInvoicePremiumGiftCode); ok {
+		// Раунд 56: invoice розыгрыша Premium валидируется отдельным агрегатом
+		// (boost_peer и вариант из каталога Premium).
+		if isPremiumGiveawayInvoice(inv) {
+			if _, err := r.resolvePremiumGiveawayInvoice(ctx, userID, inv); err != nil {
+				return nil, err
+			}
+			return &tg.PaymentsValidatedRequestedInfo{}, nil
+		}
 		if _, err := r.resolvePremiumInvoice(ctx, userID, inv); err != nil {
 			return nil, err
 		}
@@ -628,7 +579,7 @@ func (r *Router) onPaymentsValidateRequestedInfo(ctx context.Context, req *tg.Pa
 		return nil, notImplementedErr()
 	}
 	if purpose, ok := starsGiftPurpose(inv); ok {
-		if _, err := validateStarsGiftOption(purpose); err != nil {
+		if _, err := r.validateStarsGiftOption(ctx, purpose); err != nil {
 			return nil, err
 		}
 		if _, err := r.starsGiftRecipient(ctx, userID, purpose.UserID); err != nil {
@@ -653,7 +604,7 @@ func (r *Router) onPaymentsValidateRequestedInfo(ctx context.Context, req *tg.Pa
 }
 
 func (r *Router) starsGiftPaymentForm(ctx context.Context, buyerUserID int64, purpose *tg.InputStorePaymentStarsGift) (tg.PaymentsPaymentFormClass, error) {
-	if _, err := validateStarsGiftOption(purpose); err != nil {
+	if _, err := r.validateStarsGiftOption(ctx, purpose); err != nil {
 		return nil, err
 	}
 	recipient, err := r.starsGiftRecipient(ctx, buyerUserID, purpose.UserID)
@@ -674,7 +625,7 @@ func (r *Router) starsGiftPaymentForm(ctx context.Context, buyerUserID int64, pu
 		return nil, starsPurchaseErr(err)
 	}
 	users := []domain.User{domain.OfficialSystemUser(), recipient}
-	return r.devStarsFiatPaymentForm(buyerUserID, form,
+	return r.fiatStarsPaymentForm(ctx, buyerUserID, form,
 		"Gift Stars", "Gift Stars to a friend", users), nil
 }
 
@@ -693,6 +644,9 @@ func (r *Router) onPaymentsSendStarsForm(ctx context.Context, req *tg.PaymentsSe
 		return nil, internalErr()
 	}
 
+	if inv, ok := req.Invoice.(*tg.InputInvoicePremiumGiftCode); ok && isPremiumGiveawayInvoice(inv) {
+		return r.settlePremiumGiveawayStars(ctx, userID, req.FormID, inv)
+	}
 	switch inv := req.Invoice.(type) {
 	case *tg.InputInvoicePremiumGiftStars, *tg.InputInvoiceMessage:
 		return r.sendPremiumStarsForm(ctx, userID, req.FormID, inv)
@@ -744,6 +698,11 @@ func (r *Router) onPaymentsSendStarsForm(ctx context.Context, req *tg.PaymentsSe
 		return nil, peerIDInvalidErr()
 	}
 	if err := r.ensureStarGiftRecipientExists(ctx, userID, peer); err != nil {
+		return nil, err
+	}
+	// Раунд 46: механика знакомства бота — на реальной отправке форма и
+	// списание не должны проходить для «незнакомого» адресата.
+	if err := r.ensureBotGiftAcquaintance(ctx, userID, peer); err != nil {
 		return nil, err
 	}
 	if r.deps.Stars == nil || r.deps.Gifts == nil {
@@ -826,7 +785,9 @@ func (r *Router) onPaymentsSendPaymentForm(ctx context.Context, req *tg.Payments
 	if err != nil {
 		return nil, internalErr()
 	}
-	if !validDevStarsPaymentCredentials(req.Credentials, req.FormID) {
+	// Нативная оплата: карта из нативного ввода клиента либо сохранённый
+	// реквизит; принимаются ТОЛЬКО карты из рабочих реквизитов админки.
+	if _, err := r.validatePaymentCredentials(ctx, userID, req.Credentials); err != nil {
 		return nil, tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
 	}
 	if _, present := req.GetRequestedInfoID(); present || req.RequestedInfoID != "" {
@@ -839,6 +800,9 @@ func (r *Router) onPaymentsSendPaymentForm(ctx context.Context, req *tg.Payments
 		return nil, tgerr.New(400, "TIP_AMOUNT_INVALID")
 	}
 	if inv, ok := req.Invoice.(*tg.InputInvoicePremiumGiftCode); ok {
+		if isPremiumGiveawayInvoice(inv) {
+			return r.settlePremiumGiveawayFiat(ctx, userID, req.FormID, inv)
+		}
 		return r.sendPremiumStarsForm(ctx, userID, req.FormID, inv)
 	}
 	inv, ok := req.Invoice.(*tg.InputInvoiceStars)
@@ -858,7 +822,7 @@ func (r *Router) sendStarsGiftPurchase(ctx context.Context, buyerUserID, formID 
 	if formID == 0 {
 		return nil, formIDEmptyErr()
 	}
-	if _, err := validateStarsGiftOption(purpose); err != nil {
+	if _, err := r.validateStarsGiftOption(ctx, purpose); err != nil {
 		return nil, err
 	}
 	recipient, err := r.starsGiftRecipient(ctx, buyerUserID, purpose.UserID)
@@ -880,6 +844,8 @@ func (r *Router) sendStarsGiftPurchase(ctx context.Context, buyerUserID, formID 
 	if err != nil {
 		return nil, starsPurchaseErr(err)
 	}
+	// Раунд 56: квитанция об оплате в чате Premium Bot.
+	r.sendPremiumBotPaymentReceipt(ctx, buyerUserID, purpose.Currency, purpose.Amount)
 	updates := r.starGiftSendUpdates(ctx, buyerUserID, result.Send)
 	return &tg.PaymentsPaymentResult{Updates: updates}, nil
 }
@@ -919,6 +885,8 @@ func (r *Router) sendStarsGiveawayPurchase(ctx context.Context, buyerUserID, for
 	if !result.Duplicate {
 		r.enqueueChannelMessageFanout(ctx, buyerUserID, result.ChannelSend, nil)
 		r.pushChannelDiscussionUpdate(ctx, buyerUserID, result.ChannelSend.Discussion)
+		// Раунд 56: квитанция об оплате розыгрыша в чате Premium Bot.
+		r.sendPremiumBotPaymentReceipt(ctx, buyerUserID, purpose.Currency, purpose.Amount)
 	}
 	return &tg.PaymentsPaymentResult{Updates: updates}, nil
 }
@@ -980,7 +948,7 @@ func (r *Router) validateStarsTopupPurpose(ctx context.Context, userID int64, pu
 	}
 	var matched tg.StarsTopupOption
 	found := false
-	for _, opt := range devStarsTopupOptions() {
+	for _, opt := range r.devStarsTopupOptions(ctx) {
 		if opt.Stars == purpose.Stars && opt.Currency == purpose.Currency && opt.Amount == purpose.Amount {
 			matched = opt
 			found = true
@@ -1014,13 +982,15 @@ func (r *Router) starsTopupPaymentForm(ctx context.Context, userID int64, purpos
 	form, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
 		Kind: domain.StarsPurchaseTopup, BuyerUserID: userID,
 		SpendPurposePeer: peer,
-		Stars:            purpose.Stars, Currency: purpose.Currency, Amount: purpose.Amount,
+		// Раунд 31: канал приобретения — по платформе сессии покупателя.
+		Acquisition: starsTopupAcquisitionForClient(r, ctx),
+		Stars:       purpose.Stars, Currency: purpose.Currency, Amount: purpose.Amount,
 		IssuedAt: now, ExpiresAt: now + 600,
 	})
 	if err != nil {
 		return nil, starsPurchaseErr(err)
 	}
-	return r.devStarsFiatPaymentForm(userID, form,
+	return r.fiatStarsPaymentForm(ctx, userID, form,
 		branding.StarsName(), branding.ProductName()+" dev Stars top-up",
 		[]domain.User{domain.OfficialSystemUser()}), nil
 }
@@ -1045,7 +1015,9 @@ func (r *Router) sendStarsTopupForm(ctx context.Context, userID, formID int64, i
 		StarsPurchaseForm: domain.StarsPurchaseForm{
 			FormID: formID, Kind: domain.StarsPurchaseTopup, BuyerUserID: userID,
 			SpendPurposePeer: peer,
-			Stars:            purpose.Stars, Currency: purpose.Currency, Amount: purpose.Amount,
+			// Раунд 31: канал приобретения — по платформе сессии покупателя.
+			Acquisition: starsTopupAcquisitionForClient(r, ctx),
+			Stars:       purpose.Stars, Currency: purpose.Currency, Amount: purpose.Amount,
 		},
 		Date: int(r.clock.Now().Unix()), OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
 		OriginSessionID: sessionIDOrZero(ctx),
@@ -1053,7 +1025,26 @@ func (r *Router) sendStarsTopupForm(ctx context.Context, userID, formID int64, i
 	if err != nil {
 		return nil, starsPurchaseErr(err)
 	}
+	r.sendPremiumBotPaymentReceipt(ctx, userID, purpose.Currency, purpose.Amount)
 	return &tg.PaymentsPaymentResult{Updates: starsBalanceUpdates(result.Balance.Balance, r.clock.Now().Unix())}, nil
+}
+
+// starsTopupAcquisitionForClient выбирает канал приобретения пополнения по
+// платформе сессии покупателя (раунд 31): iOS -> App Store, Android ->
+// Google Play, desktop/web/неизвестная платформа -> Fragment.
+func starsTopupAcquisitionForClient(r *Router, ctx context.Context) domain.StarsTopupAcquisition {
+	info, ok := ClientInfoFrom(ctx)
+	if !ok || !info.typeResolved {
+		return domain.StarsTopupFragment
+	}
+	switch info.Type {
+	case ClientTypeIOS:
+		return domain.StarsTopupAppStore
+	case ClientTypeAndroid:
+		return domain.StarsTopupPlayMarket
+	default:
+		return domain.StarsTopupFragment
+	}
 }
 
 func (r *Router) sendStarGiftToUser(ctx context.Context, senderID, recipientID int64, gift domain.StarGift, hideName bool,
@@ -1070,12 +1061,23 @@ func (r *Router) sendStarGiftToUser(ctx context.Context, senderID, recipientID i
 		}
 		prepaidUpgradeHash = base64.RawURLEncoding.EncodeToString(token[:])
 	}
-	// 2. 投递礼物服务消息到收礼人私聊（双盒 + 推送）。
+	// 2. 投递礼物服务消息到收礼人私聊（双盒 + 推送）。Раунд 46 (задача ①):
+	// saved-флаг СВЕЖЕГО подарка в сообщении всегда false — иначе клиент при
+	// автопоказе по приватности рисует заголовок «Вы добавили подарок в свой
+	// профиль» вместо исходного «получили подарок»; флаг конфиденциальности
+	// получателя (unsaved) продолжает определять отображение в сетке профиля
+	// через агрегат (RecordSavedGift ниже).
 	send, err := r.deliverStarGift(ctx, senderID, recipientID, gift, hideName, message, messageEntities, prepaidUpgradeStars, prepaidUpgradeHash)
 	if err != nil {
 		return domain.SavedStarGiftRef{}, nil, err
 	}
 	// 3. 记账：收礼人收到一份礼物实例（msg_id = 收礼人侧消息 id）。
+	// Раунд 46: конвертация у неслужебных ботов заблокирована — фиксируем
+	// convert_stars=0 в агрегате так же, как в сообщении (deliverStarGift).
+	recordConvertStars := gift.ConvertStars
+	if r.starGiftSenderConvertLocked(ctx, senderID) {
+		recordConvertStars = 0
+	}
 	if _, err := r.deps.Gifts.RecordSavedGift(ctx, domain.SavedStarGift{
 		Owner:               domain.Peer{Type: domain.PeerTypeUser, ID: recipientID},
 		FromUserID:          senderID,
@@ -1085,7 +1087,7 @@ func (r *Router) sendStarGiftToUser(ctx context.Context, senderID, recipientID i
 		Date:                send.RecipientMessage.Date,
 		NameHidden:          hideName,
 		Unsaved:             unsaved,
-		ConvertStars:        gift.ConvertStars,
+		ConvertStars:        recordConvertStars,
 		PrepaidUpgradeStars: prepaidUpgradeStars,
 		PrepaidUpgradeHash:  prepaidUpgradeHash,
 		Message:             message,
@@ -1106,6 +1108,12 @@ func (r *Router) sendStarGiftToChannel(ctx context.Context, senderID, channelID 
 	message string, messageEntities []domain.MessageEntity, prepaidUpgradeStars int64) (domain.SavedStarGiftRef, *tg.Updates, error) {
 	now := int(r.clock.Now().Unix())
 	sticker := gift.Sticker
+	// Раунд 46: подарки неслужебных ботов каналу тоже теряют конвертацию
+	// (см. deliverStarGift) — и в сервисном действии, и в агрегате канала.
+	channelConvertStars := gift.ConvertStars
+	if r.starGiftSenderConvertLocked(ctx, senderID) {
+		channelConvertStars = 0
+	}
 	action := domain.ChannelMessageAction{
 		Type: domain.ChannelActionStarGift,
 		StarGift: applyStarGiftSnapshot(&domain.MessageStarGiftAction{
@@ -1114,7 +1122,7 @@ func (r *Router) sendStarGiftToChannel(ctx context.Context, senderID, channelID 
 			// цена в объекте равна сумме цены подарка и апгрейда, а флаги
 			// prepaid_upgrade не выставляются.
 			Stars:             gift.Stars + prepaidUpgradeStars,
-			ConvertStars:      gift.ConvertStars,
+			ConvertStars:      channelConvertStars,
 			Title:             gift.Title,
 			Sticker:           &sticker,
 			Message:           message,
@@ -1137,7 +1145,7 @@ func (r *Router) sendStarGiftToChannel(ctx context.Context, senderID, channelID 
 		Date:                now,
 		NameHidden:          hideName,
 		Unsaved:             false,
-		ConvertStars:        gift.ConvertStars,
+		ConvertStars:        channelConvertStars,
 		PrepaidUpgradeStars: prepaidUpgradeStars,
 		Message:             message,
 		MessageEntities:     messageEntities,
@@ -1216,6 +1224,35 @@ func applyStarGiftSnapshot(action *domain.MessageStarGiftAction, gift domain.Sta
 	return action
 }
 
+// starGiftSenderConvertLocked — раунд 47 (задача ②): подарки от ботов, которые
+// НЕ являются служебными аккаунтами (users.service_account, миграция 0200),
+// не конвертируются в звёзды. Служебные боты (service_account=true, флаг
+// выставляется через админ-API POST /v1/accounts/set-service-account) и обычные
+// пользователи конвертируют как раньше. Флаг support (официальная поддержка)
+// на ограничение не влияет — он читался по ошибке в раунде 46, из-за чего
+// служебные боты теряли конвертацию. Ошибки чтения трактуются как отсутствие
+// ограничения (fail-open, консистентно с gift_actor_rules).
+func (r *Router) starGiftSenderConvertLocked(ctx context.Context, senderUserID int64) bool {
+	if senderUserID <= 0 || r.deps.Users == nil {
+		return false
+	}
+	sender, found, err := r.deps.Users.ByID(ctx, senderUserID, senderUserID)
+	if err != nil || !found || !sender.Bot {
+		return false
+	}
+	rules, ok := r.deps.Users.(interface {
+		ServiceAccount(ctx context.Context, userID int64) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	service, err := rules.ServiceAccount(ctx, senderUserID)
+	if err != nil {
+		return false
+	}
+	return !service
+}
+
 // deliverStarGift 经 SendPrivateText 把 messageActionStarGift 服务消息投递到收礼人私聊。
 func (r *Router) deliverStarGift(ctx context.Context, senderID, recipientID int64, gift domain.StarGift, hideName bool,
 	message string, messageEntities []domain.MessageEntity, prepaidUpgradeStars int64, prepaidUpgradeHash string) (domain.SendPrivateTextResult, error) {
@@ -1225,11 +1262,19 @@ func (r *Router) deliverStarGift(ctx context.Context, senderID, recipientID int6
 	}
 	sessionID, _ := SessionIDFrom(ctx)
 	sticker := gift.Sticker
+	// Раунд 46: у подарков от неслужебных ботов convert_stars не отдаётся
+	// (клиент не показывает «обменять на звёзды»), и RecordSavedGift фиксирует
+	// convert_stars=0 — payments.convertStarGift отклоняется агрегатом.
+	// Служебные боты и обычные пользователи конвертируют как раньше.
+	catalogConvertStars := gift.ConvertStars
+	if r.starGiftSenderConvertLocked(ctx, senderID) {
+		catalogConvertStars = 0
+	}
 	// Матрица подписей сервисного сообщения (см. StarGiftMessageFlags):
 	// convert_stars живёт на action всегда, когда конвертация разрешена
 	// (в том числе одновременно с can_upgrade — официальные дампы 81530/57253),
 	// и убирается только у предоплаченных подарков (дамп 183490).
-	canUpgrade, actionConvertStars := domain.StarGiftMessageFlags(gift, gift.ConvertStars, prepaidUpgradeStars)
+	canUpgrade, actionConvertStars := domain.StarGiftMessageFlags(gift, catalogConvertStars, prepaidUpgradeStars)
 	media := &domain.MessageMedia{
 		Kind: domain.MessageMediaKindService,
 		ServiceAction: &domain.MessageServiceAction{
@@ -1253,10 +1298,12 @@ func (r *Router) deliverStarGift(ctx context.Context, senderID, recipientID int6
 				PeerUserID:      recipientID,
 				To:              domain.Peer{Type: domain.PeerTypeUser, ID: recipientID},
 				NameHidden:      hideName,
-				// Свежий подарок ещё не отображается в профиле получателя:
-				// Saved=false — иначе клиент получателя показывает «сейчас
-				// подарок виден в вашем профиле» вместо подсказки об
-				// улучшении до уникального коллекционного.
+				// Раунд 46 (задача ①): заголовок сервисного сообщения о свежем
+				// подарке не должен превращаться в «Вы добавили подарок в свой
+				// профиль» — saved всегда false, независимо от автопоказа по
+				// приватности. Отображение в профиле по-прежнему регулируется
+				// агрегатным unsaved (раунд 45), клиент перепроверяет статус
+				// через payments.getSavedStarGift.
 				Saved:              false,
 				CanUpgrade:         canUpgrade,
 				PrepaidUpgradeHash: prepaidUpgradeHash,
@@ -1412,6 +1459,39 @@ func (r *Router) onPaymentsSaveStarGift(ctx context.Context, req *tg.PaymentsSav
 	if err := r.ensureCanManageStarGiftOwner(ctx, userID, ref.Owner); err != nil {
 		return false, err
 	}
+	// Продакшн-путь (раунд 42): агрегат одной транзакцией обновляет состояние
+	// unsaved И переписывает флаг saved в сервисных сообщениях (edit-события
+	// доставляются каждой копии). Раунд 47 временно исключал saved из
+	// переписывания, из-за чего переключение «показать/скрыть» из шторки,
+	// открытой из сервисного сообщения, отправляло unsave=false всегда
+	// (клиент читает saved прямо из messageActionStarGift) и скрыть подарок
+	// из чата было невозможно. Раунд 48 возвращает переписывание; строку
+	// «Вы добавили этот подарок в свой профиль» (раунд 46) устраняет
+	// langpack: Gift2ActionSavedInfo = Gift2ActionBotSavedInfo.
+	// Изолированные memory-адаптеры без lifecycle-хранилища продолжают
+	// работать через ToggleSaved: агрегатный метод есть у того же
+	// stargifts.Service, поэтому ветку выбирает проверка конфигурации
+	// (AtomicPurchaseConfigured = lifecycle-хранилище подключено).
+	if aggregator, ok := r.deps.Gifts.(interface {
+		AtomicPurchaseConfigured() bool
+		ToggleSavedAggregate(context.Context, domain.StarGiftSavedToggleRequest) (domain.SavedStarGift, bool, error)
+	}); ok && aggregator != nil && aggregator.AtomicPurchaseConfigured() {
+		_, toggled, aggErr := aggregator.ToggleSavedAggregate(ctx, domain.StarGiftSavedToggleRequest{
+			ActorUserID: userID,
+			Ref:         ref,
+			Unsaved:     req.Unsave,
+			Date:        int(r.clock.Now().Unix()),
+		})
+		if aggErr != nil {
+			return false, internalErr()
+		}
+		if !toggled {
+			return false, starGiftInvalidErr()
+		}
+		// 隐藏/展示切换改变展示礼物数 → 失效 owner full 投影。
+		r.invalidateStarGiftOwnerProjection(ref.Owner)
+		return true, nil
+	}
 	updated, err := r.deps.Gifts.ToggleSaved(ctx, ref, req.Unsave)
 	if err != nil {
 		return false, internalErr()
@@ -1427,6 +1507,71 @@ func (r *Router) onPaymentsSaveStarGift(ctx context.Context, req *tg.PaymentsSav
 // onPaymentsConvertStarGift atomically destroys the regular gift and credits
 // the owner-scoped internal Stars ledger. Channel proceeds never leak to the
 // acting administrator's personal balance.
+// onPaymentsDeleteStarGift permanently deletes one received regular (unlimited)
+// gift — payments.deleteStarGift#3cdaf8aa, layer 233 (Owpengram 13.2.1). The
+// terminal 'deleted' state removes the gift from every gift list and profile;
+// the bound service message is revoked for the owner chat so the card
+// disappears there too. No Stars are credited.
+func (r *Router) onPaymentsDeleteStarGift(ctx context.Context, req *tg.PaymentsDeleteStarGiftRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if r.deps.Gifts == nil {
+		return false, notImplementedErr()
+	}
+	dref, ok, err := r.starGiftRefFromInput(ctx, userID, req.Stargift)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, starGiftInvalidErr()
+	}
+	if err := r.ensureCanManageStarGiftOwner(ctx, userID, dref.Owner); err != nil {
+		return false, err
+	}
+	result, err := r.deps.Gifts.DeleteAggregate(ctx, domain.StarGiftDeleteRequest{
+		ActorUserID: userID,
+		Ref:         dref,
+		Date:        int(r.clock.Now().Unix()),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrStarGiftNotFound),
+			errors.Is(err, domain.ErrStarGiftAlreadyConverted),
+			errors.Is(err, domain.ErrStarGiftAlreadyUpgraded),
+			errors.Is(err, domain.ErrStarGiftOwnerInvalid),
+			errors.Is(err, domain.ErrStarGiftUnavailable):
+			return false, starGiftInvalidErr()
+		default:
+			return false, internalErr()
+		}
+	}
+	// The owner-scoped service message about this gift is deleted for both
+	// dialog copies (revoke), matching the permanent-deletion semantics.
+	if r.deps.Messages != nil && result.Saved.Owner.Type == domain.PeerTypeUser && result.Saved.MsgID > 0 {
+		ownerID := result.Saved.Owner.ID
+		sessionID, _ := SessionIDFrom(ctx)
+		if _, delErr := r.deps.Messages.DeleteMessages(ctx, ownerID, domain.DeleteMessagesRequest{
+			OwnerUserID:     ownerID,
+			IDs:             []int{result.Saved.MsgID},
+			Revoke:          true,
+			Date:            int(r.clock.Now().Unix()),
+			OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
+			OriginSessionID: sessionID,
+		}); delErr != nil {
+			r.log.Warn("delete star gift service message failed",
+				zap.Int64("user_id", ownerID), zap.Int("msg_id", result.Saved.MsgID), zap.Error(delErr))
+		}
+	}
+	// Удаление меняет состав показанных подарков → 失效 owner full 投影。
+	r.invalidateStarGiftOwnerProjection(result.Saved.Owner)
+	return true, nil
+}
+
 func (r *Router) onPaymentsConvertStarGift(ctx context.Context, ref tg.InputSavedStarGiftClass) (bool, error) {
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
@@ -2063,7 +2208,10 @@ func tgSavedStarGifts(viewerUserID int64, gifts []domain.SavedStarGift, catalog 
 		if g.Unsaved {
 			item.Unsaved = true
 		}
-		if g.FromUserID != 0 && savedStarGiftOriginalDetailsVisible(viewerUserID, g) {
+		// Раунд 44: отправитель обёртки (иконка/имя над подарком в сетке
+		// профиля и строка «From» в шторке) гейтится отдельно от 附言 — у
+		// уникальных подарков он виден только владельцу NFT.
+		if g.FromUserID != 0 && savedStarGiftSenderVisible(viewerUserID, g) {
 			item.SetFromID(&tg.PeerUser{UserID: g.FromUserID})
 		}
 		if g.Owner.Type == domain.PeerTypeUser && g.MsgID > 0 {
@@ -2217,23 +2365,67 @@ func tgSavedStarGiftGift(g domain.SavedStarGift, viewerUserID int64, catalog map
 	}
 }
 
+// savedStarGiftSenderVisible — виден ли зрителю ОТПРАВИТЕЛЬ подарка
+// (обёрточный savedStarGift.from_id): иконка/имя над подарком в сетке профиля
+// и строка «From» в шторке (Android GiftCell рисует их из обёртки, iOS — для
+// обычных подарков тоже).
+//
+// Раунд 28: на личных профилях отправитель НЕанонимных ОБЫЧНЫХ подарков
+// публичен — официальная сетка профиля рисует имя/иконку отправителя у каждого
+// зрителя (фикс «на чужом профиле все подарки от анонима»). Анонимные подарки
+// (name_hidden) раскрывают отправителя только получателю-пользователю: iOS
+// строит InputSavedStarGiftUser по msg_id из этого peer (тест миграции 0181).
+//
+// Раунд 43: в канальных списках подарков отправитель НЕанонимного подарка
+// виден любому зрителю, а не только администрации канала (официальные
+// клиенты рисуют «{user} отправил(а) этот подарок» в сетке профиля канала
+// у всех). Отправителей СКРЫТЫХ подарков по-прежнему видит только тот, кто
+// управляет профилем канала — ViewerCanManage проставляют RPC-хендлеры,
+// см. tgSavedStarGiftsResponse, раунд 25.
+//
+// Раунд 44: у УНИКАЛЬНЫХ (коллекционных) подарков на личном профиле
+// отправитель виден ТОЛЬКО владельцу NFT — независимо от name_hidden.
+// Регрессия: после раунда 28 отправителя коллекционного подарка видел любой
+// зритель профиля («вверху над коллекционным подарком»). Отправителем
+// считается тот, кто отправил редкий подарок, передал его или купил для
+// владельца; самокупка тоже делает владельца отправителем — эта цепочка уже
+// поддержана в peer_star_gifts.from_user_id (transfer/resale/offer обновляют
+// поле). Оригинальные детали (original_details.sender_id) остаются публичными
+// как на официальных серверах — они «заморожены» и не следуют за цепочкой
+// передач, которую описывает правило раунда.
+func savedStarGiftSenderVisible(viewerUserID int64, gift domain.SavedStarGift) bool {
+	if gift.Owner.Type == domain.PeerTypeChannel {
+		// Канал: админ видит даже скрытых отправителей, остальные — только
+		// неанонимных (name_hidden=false).
+		return gift.ViewerCanManage || !gift.NameHidden
+	}
+	if gift.Unique != nil {
+		// Раунд 44: коллекционный подарок — только владелец NFT видит
+		// отправителя, остальные зрители получают бейдж «Аноним».
+		return gift.Owner.ID == viewerUserID
+	}
+	if gift.NameHidden {
+		return gift.Owner.ID == viewerUserID
+	}
+	return true
+}
+
 // savedStarGiftOriginalDetailsVisible — видны ли получателю-зрителю
 // «оригинальные детали» подарка в профиле: отправитель (savedStarGift.from_id,
 // подпись «{отправитель} отправил(а) Вам этот подарок {дата}») и 附言.
+// Отправитель с раунда 44 гейтится отдельно — savedStarGiftSenderVisible.
 //
-// Раунд 25: в канальных списках подарков подпись отправителя и附言 видит
-// только администрация канала — право проставляют RPC-хендлеры в
-// SavedStarGift.ViewerCanManage (см. tgSavedStarGiftsResponse).
+// Раунд 28: на личных профилях 附言 НЕанонимных подарков публична; анонимные
+// (name_hidden) — только получателю-пользователю.
 //
-// Раунд 28: на личных профилях отправитель НЕанонимных подарков публичен —
-// официальная сетка профиля рисует имя/иконку отправителя у каждого зрителя
-// (фикс «на чужом профиле все подарки от анонима»). Анонимные подарки
-// (name_hidden) как и раньше раскрывают отправителя только
-// получателю-пользователю: iOS строит InputSavedStarGiftUser по msg_id из
-// этого peer (см. тест миграции 0181).
+// Раунд 43: в канальных списках 附言 НЕанонимного подарка видна любому
+// зрителю; СКРЫТЫХ — только тому, кто управляет профилем канала
+// (ViewerCanManage проставляют RPC-хендлеры, см. tgSavedStarGiftsResponse).
 func savedStarGiftOriginalDetailsVisible(viewerUserID int64, gift domain.SavedStarGift) bool {
 	if gift.Owner.Type == domain.PeerTypeChannel {
-		return gift.ViewerCanManage
+		// Раунд 43: неанонимное сообщение отправителя видят все зрители
+		// канального списка; скрытое — только управляющие профилем.
+		return gift.ViewerCanManage || !gift.NameHidden
 	}
 	if gift.NameHidden {
 		return gift.Owner.ID == viewerUserID
@@ -2255,7 +2447,9 @@ func savedStarGiftUserIDs(viewerUserID int64, gifts []domain.SavedStarGift) []in
 		ids = append(ids, id)
 	}
 	for _, g := range gifts {
-		if g.FromUserID == 0 || !savedStarGiftOriginalDetailsVisible(viewerUserID, g) {
+		// Раунд 44: тот же sender-гейт, что и на wire — иначе отправитель
+		// уникального подарка утекал через users-вектор ответа.
+		if g.FromUserID == 0 || !savedStarGiftSenderVisible(viewerUserID, g) {
 			continue
 		}
 		add(g.FromUserID)

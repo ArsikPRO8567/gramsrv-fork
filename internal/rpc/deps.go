@@ -551,6 +551,10 @@ type DialogsService interface {
         DeleteDraft(ctx context.Context, userID int64, peer domain.Peer, topMessageID int) (bool, error)
         ListDrafts(ctx context.Context, userID int64, limit int) ([]domain.DialogDraft, error)
         ClearDrafts(ctx context.Context, userID int64, limit int) ([]domain.DialogDraft, error)
+        // HasUserDialog reports whether a private user-peer dialog row exists.
+        // Раунд 46: механика знакомства бота — точный факт, без проекций.
+        HasUserDialog(ctx context.Context, userID int64, peerUserID int64) (bool, error)
+        // TogglePinned 置顶/取消置顶单个会话（messages.toggleDialogPin）。
         TogglePinned(ctx context.Context, userID int64, peer domain.Peer, pinned bool) (bool, int, error)
         ToggleArchivePinned(ctx context.Context, userID int64, pinned bool) (bool, error)
         ReorderPinned(ctx context.Context, userID int64, folderID int, order []domain.Peer, force bool) (bool, error)
@@ -1049,17 +1053,21 @@ type Deps struct {
         // AuthKeySessionLayers is the protocol-only durable ordering boundary for
         // explicit invokeWithLayer evidence. Production must wire the same auth-key
         // store used by the MTProto edge; nil is reserved for isolated router tests.
-        AuthKeySessionLayers    store.AuthKeySessionLayerStore
-        Account                 AccountService
-        Privacy                 PrivacyService
-        Help                    HelpService
-        AppUpdates              updatecdn.Resolver
-        AccountFreeze           AccountFreezeService
-        AICompose               AIComposeService
-        Ephemeral               EphemeralService
-        EphemeralPush           store.EphemeralPushBroker
-        Moderation              ModerationService
-        Users                   UsersService
+        AuthKeySessionLayers store.AuthKeySessionLayerStore
+        Account              AccountService
+        Privacy              PrivacyService
+        Help                 HelpService
+        AppUpdates           updatecdn.Resolver
+        AccountFreeze        AccountFreezeService
+        AICompose            AIComposeService
+        Ephemeral            EphemeralService
+        EphemeralPush        store.EphemeralPushBroker
+        Moderation           ModerationService
+        Users                UsersService
+        // GiftActorRules — раунд 45: флаги service_account (миграция 0200) и
+        // история приватных чатов для правила «бот дарит только знакомым».
+        // nil = ограничения не применяются (тестовые подделки).
+        GiftActorRules          GiftActorRulesStore
         Usernames               UsernameRegistryService
         CollectiblePhones       CollectiblePhoneService
         AccountRatings          AccountRatingService
@@ -1096,9 +1104,15 @@ type Deps struct {
         Metrics                 Metrics
         SecretChats             SecretChatService
         Stars                   StarsService
-        Gifts                   GiftsService
-        Passkey                 PasskeyService
-        Themes                  ThemeService
+        // PaymentCards — рабочие реквизиты карт, сохранённые реквизиты и
+        // настраиваемые варианты покупки звёзд (раунд 56). Может быть nil:
+        // тогда оплаты отклоняются, а варианты — встроенные значения.
+        PaymentCards store.PaymentCardsStore
+        // GiftCodes — гифткоды Premium (проверка/активация). Может быть nil.
+        GiftCodes store.GiftCodesStore
+        Gifts     GiftsService
+        Passkey   PasskeyService
+        Themes    ThemeService
 }
 
 // ThemeService 抽象自定义云主题(app/themes):创建/更新/查询主题 + 维护每用户已安装列表。
@@ -1156,6 +1170,9 @@ type GiftsService interface {
         CountSaved(ctx context.Context, owner domain.Peer) (int, error)
         ToggleSaved(ctx context.Context, ref domain.SavedStarGiftRef, unsaved bool) (bool, error)
         ConvertAggregate(ctx context.Context, req domain.StarGiftConvertRequest) (domain.StarGiftConvertResult, error)
+        // DeleteAggregate безвозвратно удаляет полученный обычный подарок
+        // (payments.deleteStarGift, layer 233) в терминальное состояние 'deleted'.
+        DeleteAggregate(ctx context.Context, req domain.StarGiftDeleteRequest) (domain.StarGiftDeleteResult, error)
         ListCollections(ctx context.Context, owner domain.Peer) ([]domain.StarGiftCollection, error)
         CreateCollection(ctx context.Context, owner domain.Peer, title string, savedGiftIDs []int64) (domain.StarGiftCollection, error)
         UpdateCollection(ctx context.Context, owner domain.Peer, collectionID int, patch domain.StarGiftCollectionPatch) (domain.StarGiftCollection, error)
@@ -1184,6 +1201,15 @@ type GiftsService interface {
         TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
         // TonTransactionsByID 按公开交易 ID 批量读取本人 TON 流水（ByID RPC）。
         TonTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.TonTransaction, error)
+        // Раунд 55: списание TON от имени 777000 (команды служебных аккаунтов:
+        // средства идут со счёта выбранного отправителя) и агрегат игры
+        // «Emoji Stake» (состояние + атомарный раунд со ставкой).
+        AdminDebitTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error)
+        AdminCreditTon(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        AdminCreditChannelStars(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        AdminCreditChannelTon(ctx context.Context, channelID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error)
+        EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error)
         IssuePurchaseForm(ctx context.Context, form domain.StarGiftPurchaseForm) (domain.StarGiftPurchaseForm, error)
         ValidatePurchaseForm(ctx context.Context, req domain.StarGiftPurchaseRequest) error
         Purchase(ctx context.Context, req domain.StarGiftPurchaseRequest) (domain.StarGiftPurchaseResult, error)
@@ -1202,6 +1228,16 @@ type StarsService interface {
         DebitFlags(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, flags domain.StarsLedgerFlags, title, desc string) (domain.StarsBalance, error)
         ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
         ListTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.StarsTransaction, error)
+        // RefundPaidMessages гасит проводки платных сообщений payer'а в пользу
+        // owner'а (account.toggleNoPaidMessagesException(refund_charged=true)).
+        RefundPaidMessages(ctx context.Context, ownerUserID, payerUserID int64) (domain.PaidMessagesRefund, error)
+        // PaidMessagesRevenue — непогашенная сумма платежей payer'а за сообщения
+        // в адрес peer'а (account.getPaidMessagesRevenue).
+        PaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error)
+        // RefundablePaidMessagesRevenue — сумма, доступная к возврату получателем
+        // (раунд 60): ограничена балансом и кратна целым сообщениям; именно её
+        // показывает клиент в диалоге «Вернуть N звёзд».
+        RefundablePaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error)
 }
 
 // PremiumService is the domain-only boundary for catalog reads, payment form
