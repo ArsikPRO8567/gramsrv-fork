@@ -459,3 +459,92 @@ func PremiumPurchaseDescription(kind PremiumPurchaseKind, months int, recipientI
 	}
 	return fmt.Sprintf("Premium subscription: %d month(s)", months)
 }
+
+// PremiumGiftCodeStatus is the lifecycle of one /premium gift code.
+type PremiumGiftCodeStatus string
+
+const (
+	// PremiumGiftCodeActive marks a code that can still be redeemed.
+	PremiumGiftCodeActive PremiumGiftCodeStatus = "active"
+	// PremiumGiftCodeRedeemed marks a code already applied by some account.
+	PremiumGiftCodeRedeemed PremiumGiftCodeStatus = "redeemed"
+)
+
+// PremiumGiftCode is one redeemable Premium subscription code produced by the
+// /premium command (is_giftcode=true). The slug travels inside the
+// messageActionGiftCode service message; any account that learns the slug can
+// redeem it through payments.applyGiftCode, or forward the message to someone
+// else to let them redeem it instead.
+type PremiumGiftCode struct {
+	ID           int64
+	Slug         string
+	Months       int
+	DurationDays int
+	Status       PremiumGiftCodeStatus
+	CreatedBy    int64
+	ActorUserID  int64
+	CreatedAt    int
+	RedeemedBy   int64
+	RedeemedAt   int
+	CommandKey   string
+}
+
+// PremiumGiftCode limits. Slugs are URL-safe opaque tokens; keys and reasons
+// follow the same bounds as the rest of the premium admin surface.
+const (
+	MaxPremiumGiftCodeSlugLen  = 64
+	MaxPremiumGiftCodeKeyLen   = 256
+	MaxPremiumGiftCodeReasonLen = 1024
+)
+
+// ErrPremiumGiftCodeInvalid / ErrPremiumGiftCodeRedeemed guard the redeem path.
+var (
+	ErrPremiumGiftCodeInvalid  = errors.New("premium: gift code invalid")
+	ErrPremiumGiftCodeRedeemed = errors.New("premium: gift code already redeemed")
+)
+
+// PremiumGiftStickerMonths normalizes a subscription length to the gift-box
+// variant clients actually render from the premium_gifts set: 1-5 months map
+// to the green box, 6-11 to the blue box and 12+ to the red box. The client
+// set only carries boxes for months 1..6 and 12, and any other value falls
+// back to the green variant, so the server projects the value from the same
+// color band: months 7-11 render as the blue 6-month box and everything from
+// 12 up as the red 12-month box. The entitlement itself keeps the real months;
+// only the service-message projection is normalized.
+func PremiumGiftStickerMonths(months int) int {
+	switch {
+	case months <= 0:
+		return 1
+	case months <= 5:
+		return months
+	case months <= 11:
+		return 6
+	default:
+		return 12
+	}
+}
+
+// PremiumGiftStickerDays is the action.days projection of PremiumGiftStickerMonths.
+func PremiumGiftStickerDays(months int) int {
+	return PremiumGiftStickerMonths(months) * 30
+}
+
+// PremiumGiftCodeCreateRequest is one operator-issued gift code.
+type PremiumGiftCodeCreateRequest struct {
+	Slug         string
+	Months       int
+	DurationDays int
+	CreatedBy    int64
+	ActorUserID  int64
+	Date         int
+	CommandKey   string
+	Reason       string
+}
+
+// PremiumGiftCodeRedeemRequest redeems one code for the calling account.
+type PremiumGiftCodeRedeemRequest struct {
+	Slug     string
+	RedeemBy int64
+	Date     int
+}
+

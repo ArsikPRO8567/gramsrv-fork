@@ -24,3 +24,11 @@ type PremiumStore interface {
 	RevokePremiumEntitlements(ctx context.Context, req domain.PremiumAdminRevokeRequest) (domain.User, error)
 	RefundPremiumPayment(ctx context.Context, req domain.PremiumRefundRequest) (domain.PremiumPurchaseResult, error)
 }
+
+// PremiumGiftCodeStore adds the /premium is_giftcode surface: operator-issued
+// one-time codes and atomic redemption.
+type PremiumGiftCodeStore interface {
+	CreatePremiumGiftCode(ctx context.Context, req domain.PremiumGiftCodeCreateRequest) (domain.PremiumGiftCode, error)
+	PremiumGiftCode(ctx context.Context, slug string) (domain.PremiumGiftCode, bool, error)
+	RedeemPremiumGiftCode(ctx context.Context, req domain.PremiumGiftCodeRedeemRequest) (domain.PremiumEntitlement, domain.User, error)
+}

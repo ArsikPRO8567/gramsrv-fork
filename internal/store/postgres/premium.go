@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -641,7 +642,7 @@ func (s *PremiumStore) PurchasePremium(ctx context.Context, req domain.PremiumPu
 					GiftPremium: &domain.MessageGiftPremiumAction{
 						Currency: form.EffectivePaymentCurrency(),
 						Amount:   form.EffectivePaymentAmount(),
-						Days:     form.DurationDays,
+						Days: domain.PremiumGiftStickerDays(form.Months), // sticker band: 1-5 green, 6-11 blue, 12+ red
 						Message:  form.Message,
 					}}}
 			return nil
@@ -1608,3 +1609,176 @@ FROM premium_payment_intents WHERE id=$1 AND status='refunded'`, paymentID).
 var _ interface {
 	Plans(context.Context) ([]domain.PremiumPlan, error)
 } = (*PremiumStore)(nil)
+
+// ---- Premium gift codes (/premium is_giftcode=true) ----
+
+// newPremiumGiftCodeSlug mints an opaque URL-safe redeem token (32 bytes of
+// entropy, base64 raw URL ≈ 43 chars). Collision retries are handled by the
+// unique index.
+func newPremiumGiftCodeSlug() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	slug := base64.RawURLEncoding.EncodeToString(buf)
+	if len(slug) > domain.MaxPremiumGiftCodeSlugLen {
+		slug = slug[:domain.MaxPremiumGiftCodeSlugLen]
+	}
+	return slug, nil
+}
+
+// CreatePremiumGiftCode inserts one operator-issued code. The slug is
+// generated server-side when the caller leaves it empty.
+func (s *PremiumStore) CreatePremiumGiftCode(ctx context.Context, req domain.PremiumGiftCodeCreateRequest) (domain.PremiumGiftCode, error) {
+	if s == nil || s.db == nil || req.Months <= 0 || req.Months > domain.MaxPremiumPlanMonths ||
+		req.DurationDays <= 0 || req.DurationDays > domain.MaxPremiumPlanDurationDays ||
+		req.CreatedBy <= 0 || req.ActorUserID <= 0 || req.Date <= 0 ||
+		len(req.CommandKey) > domain.MaxPremiumGiftCodeKeyLen || len(req.Reason) > domain.MaxPremiumGiftCodeReasonLen {
+		return domain.PremiumGiftCode{}, domain.ErrPremiumFormInvalid
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		minted, err := newPremiumGiftCodeSlug()
+		if err != nil {
+			return domain.PremiumGiftCode{}, err
+		}
+		slug = minted
+	}
+	if len(slug) > domain.MaxPremiumGiftCodeSlugLen {
+		return domain.PremiumGiftCode{}, domain.ErrPremiumGiftCodeInvalid
+	}
+	code := domain.PremiumGiftCode{
+		Slug: slug, Months: req.Months, DurationDays: req.DurationDays,
+		Status: domain.PremiumGiftCodeActive, CreatedBy: req.CreatedBy,
+		ActorUserID: req.ActorUserID, CreatedAt: req.Date, CommandKey: req.CommandKey,
+	}
+	err := s.db.QueryRow(ctx, `INSERT INTO premium_gift_codes
+(slug,months,duration_days,status,created_by,actor_user_id,created_at,command_key,reason)
+VALUES($1,$2,$3,'active',$4,$5,$6,$7,$8) RETURNING id`,
+		code.Slug, code.Months, code.DurationDays, code.CreatedBy, code.ActorUserID,
+		code.CreatedAt, code.CommandKey, req.Reason).Scan(&code.ID)
+	if isUniqueViolation(err) {
+		if strings.TrimSpace(req.Slug) != "" {
+			return domain.PremiumGiftCode{}, domain.ErrPremiumGiftCodeInvalid
+		}
+		return s.CreatePremiumGiftCode(ctx, domain.PremiumGiftCodeCreateRequest{
+			Slug: "", Months: req.Months, DurationDays: req.DurationDays,
+			CreatedBy: req.CreatedBy, ActorUserID: req.ActorUserID, Date: req.Date,
+			CommandKey: req.CommandKey, Reason: req.Reason,
+		})
+	}
+	if err != nil {
+		return domain.PremiumGiftCode{}, err
+	}
+	return code, nil
+}
+
+func (s *PremiumStore) PremiumGiftCode(ctx context.Context, slug string) (domain.PremiumGiftCode, bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(slug) == "" || len(slug) > domain.MaxPremiumGiftCodeSlugLen {
+		return domain.PremiumGiftCode{}, false, nil
+	}
+	code, found, err := s.loadPremiumGiftCode(ctx, slug)
+	return code, found, err
+}
+
+func (s *PremiumStore) loadPremiumGiftCode(ctx context.Context, slug string) (domain.PremiumGiftCode, bool, error) {
+	var code domain.PremiumGiftCode
+	var status string
+	err := s.db.QueryRow(ctx, `SELECT id,slug,months,duration_days,status,created_by,actor_user_id,
+created_at,redeemed_by,redeemed_at,command_key
+FROM premium_gift_codes WHERE slug=$1`, slug).Scan(&code.ID, &code.Slug, &code.Months, &code.DurationDays,
+		&status, &code.CreatedBy, &code.ActorUserID, &code.CreatedAt, &code.RedeemedBy, &code.RedeemedAt,
+		&code.CommandKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.PremiumGiftCode{}, false, nil
+	}
+	if err != nil {
+		return domain.PremiumGiftCode{}, false, err
+	}
+	code.Status = domain.PremiumGiftCodeStatus(status)
+	return code, true, nil
+}
+
+// RedeemPremiumGiftCode atomically consumes one code: only the first
+// applyGiftCode wins, every later call sees the redeemed row. Redemption
+// extends the subscription exactly like an admin grant (expires = now +
+// duration, or existing expiry + duration) and writes the same audit trail
+// with source gift_code.
+func (s *PremiumStore) RedeemPremiumGiftCode(ctx context.Context, req domain.PremiumGiftCodeRedeemRequest) (domain.PremiumEntitlement, domain.User, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(req.Slug) == "" || len(req.Slug) > domain.MaxPremiumGiftCodeSlugLen ||
+		req.RedeemBy <= 0 || req.Date <= 0 {
+		return domain.PremiumEntitlement{}, domain.User{}, domain.ErrPremiumGiftCodeInvalid
+	}
+	var entitlement domain.PremiumEntitlement
+	var user domain.User
+	err := withTx(ctx, s.db, "redeem premium gift code", func(tx pgx.Tx) error {
+		var codeID, months, durationDays int64
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT id,months,duration_days,status FROM premium_gift_codes
+WHERE slug=$1 FOR UPDATE`, req.Slug).Scan(&codeID, &months, &durationDays, &status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.ErrPremiumGiftCodeInvalid
+			}
+			return err
+		}
+		if domain.PremiumGiftCodeStatus(status) != domain.PremiumGiftCodeActive {
+			return domain.ErrPremiumGiftCodeRedeemed
+		}
+		var isBot bool
+		var deletedAt, premiumUntil *time.Time
+		if err := tx.QueryRow(ctx, `SELECT is_bot,deleted_at,premium_expires_at FROM users WHERE id=$1 FOR UPDATE`,
+			req.RedeemBy).Scan(&isBot, &deletedAt, &premiumUntil); err != nil || isBot || deletedAt != nil ||
+			domain.IsSystemUserID(req.RedeemBy) {
+			return domain.ErrPremiumRecipientInvalid
+		}
+		startsAt := req.Date
+		if premiumUntil != nil && int(premiumUntil.Unix()) > startsAt {
+			startsAt = int(premiumUntil.Unix())
+		}
+		expiresAt := int(time.Unix(int64(startsAt), 0).Add(time.Duration(durationDays) * 24 * time.Hour).Unix())
+		commandKey := fmt.Sprintf("giftcode:%s", req.Slug)
+		if len(commandKey) > domain.MaxPremiumGiftCodeKeyLen {
+			commandKey = commandKey[:domain.MaxPremiumGiftCodeKeyLen]
+		}
+		entitlement = domain.PremiumEntitlement{
+			UserID: req.RedeemBy, Source: domain.PremiumEntitlementGiftCode, SourceUserID: req.RedeemBy,
+			Months: int(months), DurationDays: int(durationDays), StartsAt: startsAt, ExpiresAt: expiresAt,
+			Status: domain.PremiumEntitlementActive, CommandKey: commandKey, CreatedAt: req.Date,
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO premium_entitlements
+(user_id,source,source_user_id,months,duration_days,starts_at,expires_at,status,command_key,reason)
+VALUES($1,'gift_code',$2,$3,$4,to_timestamp($5),to_timestamp($6),'active',$7,$8) RETURNING id`,
+			req.RedeemBy, req.RedeemBy, months, durationDays, startsAt, expiresAt,
+			commandKey, "premium gift code redemption").Scan(&entitlement.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET premium_expires_at=to_timestamp($2),
+premium_updated_at=to_timestamp($3),updated_at=now() WHERE id=$1`,
+			req.RedeemBy, expiresAt, req.Date); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE premium_gift_codes
+SET status='redeemed',redeemed_by=$2,redeemed_at=$3 WHERE id=$1`, codeID, req.RedeemBy, req.Date); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO premium_audit_events
+(actor_user_id,target_user_id,entitlement_id,action,command_key,reason,metadata)
+VALUES($1,$2,$3,'gift_code_redeem',$4,$5,jsonb_build_object(
+        'slug',$6::text,'months',$7::integer,'duration_days',$8::integer))`,
+			req.RedeemBy, req.RedeemBy, entitlement.ID, commandKey, "premium gift code redemption",
+			req.Slug, months, durationDays); err != nil {
+			return err
+		}
+		var found bool
+		var scanErr error
+		user, found, scanErr = NewUserStore(tx).ByID(ctx, req.RedeemBy)
+		if scanErr != nil || !found {
+			return domain.ErrPremiumRecipientInvalid
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.PremiumEntitlement{}, domain.User{}, err
+	}
+	return entitlement, user, nil
+}

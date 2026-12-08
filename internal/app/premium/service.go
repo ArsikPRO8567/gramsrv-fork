@@ -232,3 +232,43 @@ func (s *Service) Refund(ctx context.Context, req domain.PremiumRefundRequest) (
 	}
 	return s.store.RefundPremiumPayment(ctx, req)
 }
+
+// ---- Gift codes (/premium is_giftcode=true) ----
+
+// CreateGiftCode issues one redeemable Premium code. The slug is opaque and
+// minted server-side; command_key keeps the issuing command idempotent.
+func (s *Service) CreateGiftCode(ctx context.Context, req domain.PremiumGiftCodeCreateRequest) (domain.PremiumGiftCode, error) {
+	if s == nil || s.store == nil {
+		return domain.PremiumGiftCode{}, domain.ErrPremiumFormInvalid
+	}
+	giftCodeStore, ok := s.store.(store.PremiumGiftCodeStore)
+	if !ok {
+		return domain.PremiumGiftCode{}, domain.ErrPremiumFormInvalid
+	}
+	return giftCodeStore.CreatePremiumGiftCode(ctx, req)
+}
+
+// GiftCode resolves one code by slug for payments.checkGiftCode.
+func (s *Service) GiftCode(ctx context.Context, slug string) (domain.PremiumGiftCode, bool, error) {
+	if s == nil || s.store == nil {
+		return domain.PremiumGiftCode{}, false, domain.ErrPremiumGiftCodeInvalid
+	}
+	giftCodeStore, ok := s.store.(store.PremiumGiftCodeStore)
+	if !ok {
+		return domain.PremiumGiftCode{}, false, domain.ErrPremiumGiftCodeInvalid
+	}
+	return giftCodeStore.PremiumGiftCode(ctx, slug)
+}
+
+// RedeemGiftCode atomically consumes one code for the calling account
+// (payments.applyGiftCode). The first redemption wins.
+func (s *Service) RedeemGiftCode(ctx context.Context, req domain.PremiumGiftCodeRedeemRequest) (domain.PremiumEntitlement, domain.User, error) {
+	if s == nil || s.store == nil {
+		return domain.PremiumEntitlement{}, domain.User{}, domain.ErrPremiumGiftCodeInvalid
+	}
+	giftCodeStore, ok := s.store.(store.PremiumGiftCodeStore)
+	if !ok {
+		return domain.PremiumEntitlement{}, domain.User{}, domain.ErrPremiumGiftCodeInvalid
+	}
+	return giftCodeStore.RedeemPremiumGiftCode(ctx, req)
+}

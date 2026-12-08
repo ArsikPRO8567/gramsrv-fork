@@ -2,10 +2,8 @@ package postgres
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -28,13 +26,6 @@ type StarGiftLifecycleStore struct {
 	market           domain.StarGiftMarketPolicy
 	priceLimits      domain.StarGiftPriceLimits
 	craftDraw        func(int) (int, error)
-	// recipientUnsavedFn — раунд 45: оценка настройки конфиденциальности
-	// получателя подарка (privacyKeyStarGiftsAutoSave + исключения).
-	// Вызывается на путях, где агрегат сам выдаёт сервисное сообщение
-	// получателю (награды аукциона), и его результат задаёт флаг saved
-	// сообщения. nil = сообщение остаётся скрытым из профиля до ручного
-	// добавления (прежнее поведение).
-	recipientUnsavedFn func(senderUserID int64, recipient domain.Peer) bool
 }
 
 type StarGiftLifecycleOption func(*StarGiftLifecycleStore)
@@ -70,18 +61,6 @@ func WithStarGiftCraftDraw(draw func(int) (int, error)) StarGiftLifecycleOption 
 	}
 }
 
-// WithStarGiftRecipientUnsavedEvaluator подключает оценку приватности
-// получателя (privacyKeyStarGiftsAutoSave) к путям store-уровня, выдающим
-// сервисные сообщения напрямую (награды аукциона). Прод-конструктор передаёт
-// privacy-сервис; тесты могут задать детерминированную заглушку.
-func WithStarGiftRecipientUnsavedEvaluator(fn func(senderUserID int64, recipient domain.Peer) bool) StarGiftLifecycleOption {
-	return func(s *StarGiftLifecycleStore) {
-		if fn != nil {
-			s.recipientUnsavedFn = fn
-		}
-	}
-}
-
 func NewStarGiftLifecycleStore(db sqlcgen.DBTX, messages *MessageStore, tonStartingGrant int64, opts ...StarGiftLifecycleOption) *StarGiftLifecycleStore {
 	if tonStartingGrant < 0 {
 		tonStartingGrant = 0
@@ -99,63 +78,6 @@ func NewStarGiftLifecycleStore(db sqlcgen.DBTX, messages *MessageStore, tonStart
 // state, collection membership, owner-scoped Stars balance and transaction log.
 // A channel conversion credits the channel ledger, never ActorUserID's personal
 // balance. No external payment or blockchain system participates.
-// DeleteStarGift (payments.deleteStarGift#3cdaf8aa, layer 233) — безвозвратное
-// удаление полученного обычного подарка: терминальный 'deleted' убирает его из
-// всех списков и профиля; привязанное сервисное сообщение отзывается на
-// стороне rpc. Звёзды не начисляются. Гифт с предоплатой улучшения удалять
-// нельзя — теряется купленный entitlement (контракт конвертации).
-func (s *StarGiftLifecycleStore) DeleteStarGift(ctx context.Context, req domain.StarGiftDeleteRequest) (domain.StarGiftDeleteResult, error) {
-	if s == nil || s.db == nil || req.ActorUserID <= 0 || !req.Ref.Valid() {
-		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftNotFound
-	}
-	if req.Ref.Owner.Type == domain.PeerTypeUser && req.Ref.Owner.ID != req.ActorUserID {
-		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftOwnerInvalid
-	}
-	if !validLifecyclePeer(req.Ref.Owner) {
-		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftOwnerInvalid
-	}
-
-	var result domain.StarGiftDeleteResult
-	err := withTx(ctx, s.db, "delete star gift aggregate", func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, starGiftCollectionLockKey(req.Ref.Owner)); err != nil {
-			return fmt.Errorf("lock star gift owner collections: %w", err)
-		}
-		saved, err := lockSavedStarGiftForUpgrade(ctx, tx, req.Ref)
-		if err != nil {
-			return err
-		}
-		if saved.Converted || saved.LifecycleStatus == domain.StarGiftLifecycleConverted {
-			return domain.ErrStarGiftAlreadyConverted
-		}
-		if !saved.LifecycleStatus.Live() || saved.UniqueGiftID != 0 {
-			return domain.ErrStarGiftAlreadyUpgraded
-		}
-		if saved.PrepaidUpgradeStars > 0 {
-			return domain.ErrStarGiftUnavailable
-		}
-
-		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts
-			SET converted=true,lifecycle_status='deleted',unsaved=true,pinned_order=0
-			WHERE id=$1`, saved.ID); err != nil {
-			return fmt.Errorf("mark star gift deleted: %w", err)
-		}
-		if err := removeSavedGiftFromCollections(ctx, tx, saved.Owner, saved.ID); err != nil {
-			return err
-		}
-		saved.Converted = true
-		saved.LifecycleStatus = domain.StarGiftLifecycleDeleted
-		saved.Unsaved = true
-		saved.PinnedOrder = 0
-		saved.CollectionIDs = nil
-		result = domain.StarGiftDeleteResult{Saved: saved}
-		return nil
-	})
-	if err != nil {
-		return domain.StarGiftDeleteResult{}, err
-	}
-	return result, nil
-}
-
 func (s *StarGiftLifecycleStore) ConvertStarGift(ctx context.Context, req domain.StarGiftConvertRequest) (domain.StarGiftConvertResult, error) {
 	if s == nil || s.db == nil || req.ActorUserID <= 0 || !req.Ref.Valid() || req.Date <= 0 {
 		return domain.StarGiftConvertResult{}, domain.ErrStarGiftNotFound
@@ -234,14 +156,6 @@ func (s *StarGiftLifecycleStore) ConvertStarGift(ctx context.Context, req domain
                         SET converted=true,lifecycle_status='converted',unsaved=true,pinned_order=0
                         WHERE id=$1`, saved.ID); err != nil {
 			return fmt.Errorf("mark star gift converted: %w", err)
-		}
-		// Раунд 41: конвертация редкого подарка, у каталога которого есть
-		// улучшения (активный опубликованный пул коллекционных атрибутов),
-		// уменьшает счётчик выпущенных улучшений на 1 — слот улучшения
-		// освобождается для последующих улучшений (клиент рисует кнопку
-		// улучшения по issued < supply_total).
-		if err := releaseUpgradeSlotOnConvertTx(ctx, tx, saved.GiftID); err != nil {
-			return err
 		}
 		if err := removeSavedGiftFromCollections(ctx, tx, saved.Owner, saved.ID); err != nil {
 			return err
@@ -343,14 +257,6 @@ FOR UPDATE`, saved.Owner.ID, saved.MsgID).Scan(&peerType, &peerID)
 		}
 		action.Converted = true
 		action.ConvertStars = convertStars
-		// Раунд 42: подарок уничтожен — кнопка «Улучшить» в сервисном
-		// сообщении больше не имеет смысла (официальный сервер снимает
-		// can_upgrade при конвертации, иначе клиент рисует неработающую
-		// кнопку апгрейда), хэш предоплаты тоже снимается. Клиент по
-		// converted=true + convert_stars перерисовывает подпись в
-		// «Вы обменяли подарок на N звёзд».
-		action.CanUpgrade = false
-		action.PrepaidUpgradeHash = ""
 		mediaJSON, err := encodeMessageMedia(media)
 		if err != nil {
 			return fmt.Errorf("encode converted star gift message media: %w", err)
@@ -483,10 +389,6 @@ FOR UPDATE`, ref.ownerUserID, ref.msgID).Scan(&peerType, &peerID)
 		action.Converted = true
 		action.Saved = false
 		action.ConvertStars = convertStars
-		// Раунд 42: канал — кнопка апгрейда у уничтоженного подарка тоже
-		// снимается (иначе «Telegram»-уведомление рисует мёртвую кнопку).
-		action.CanUpgrade = false
-		action.PrepaidUpgradeHash = ""
 		mediaJSON, err := encodeMessageMedia(media)
 		if err != nil {
 			return fmt.Errorf("encode converted channel star gift notification: %w", err)
@@ -1017,14 +919,6 @@ func (s *StarGiftLifecycleStore) SetStarGiftListing(ctx context.Context, req dom
 			if _, err := tx.Exec(ctx, `DELETE FROM star_gift_listings WHERE unique_gift_id=$1`, unique.ID); err != nil {
 				return err
 			}
-			// Раунд 43: снятие с продажи сбрасывает и resale_ton_only —
-			// флаг описывает АКТИВНЫЙ листинг «только за TON». Без сброса
-			// уникальный подарок навсегда оставался resale_ton_only=true
-			// без листинга (клиенты рисовали «оплату только в TON»),
-			// пока владелец не перевыпустит листинг в звёздах.
-			if _, err := tx.Exec(ctx, `UPDATE unique_star_gifts SET resale_ton_only=false,updated_at=now() WHERE id=$1`, unique.ID); err != nil {
-				return err
-			}
 		} else {
 			// catalog.resell_min_stars — ТОЛЬКО отображаемая метка «цены от N
 			// звёзд» для типа подарка (проекция MIN(star_gift_listings.amount),
@@ -1122,7 +1016,7 @@ func (s *StarGiftLifecycleStore) TransferStarGift(ctx context.Context, req domai
 			unique.Owner = req.To
 			saved.Owner = req.To
 			result.Saved, result.Unique, result.Balance = saved, unique, balance
-			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(unique, req.ActorUserID, transferActionSourceOwner(fromChannel, req.Ref.Owner), req.To, saved, req.RecipientUnsaved)
+			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(unique, req.ActorUserID, transferActionSourceOwner(fromChannel, req.Ref.Owner), req.To, saved)
 			return nil
 		},
 		after: func(ctx context.Context, tx pgx.Tx, sent domain.SendPrivateTextResult) error {
@@ -1199,7 +1093,7 @@ func (s *StarGiftLifecycleStore) notifyChannelGiftTransfer(ctx context.Context, 
 	if creatorID <= 0 || req.To.Type == domain.PeerTypeUser && req.To.ID == creatorID {
 		return nil
 	}
-	action := transferUniqueAction(result.Unique, req.ActorUserID, req.Ref.Owner, req.To, result.Saved, false)
+	action := transferUniqueAction(result.Unique, req.ActorUserID, req.Ref.Owner, req.To, result.Saved)
 	if req.To.Type == domain.PeerTypeUser {
 		// Копия владельца — подпись «{канал} передал(а) {получатель}
 		// подарок!» (ActionUniqueGiftTransferService): peer должен указывать
@@ -1325,23 +1219,19 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 			// require_premium на коллекционных подарках — только маркетинговый
 			// признак (наследуется от исходного для отображения на рынке),
 			// покупка разрешена независимо от наличия подписки.
-			// Проблема C: дебет покупателя и кредит продавца делят один
-			// публичный transaction_id — клиент показывает одну операцию.
-			pairedTransactionID := domain.NewStarsTransactionID(false)
 			balance, err := s.debitLifecycleAmount(ctx, tx, req.BuyerUserID, req.Amount, domain.StarsReasonGiftResale,
 				saved.Owner, req.Date, "",
-				starsLedgerExtra{giftID: uniqueID, giftIsUnique: true, transactionID: pairedTransactionID})
+				starsLedgerExtra{giftID: uniqueID, giftIsUnique: true})
 			if err != nil {
 				return err
 			}
-			// Раунд 31: продавец получает валюту покупателя — звёздный
-			// листинг, оплаченный серверным TON-эквивалентом, начисляет
-			// продавцу TON, и наоборот; комиссия маркета считается от
-			// фактической оплаты внутри creditPeerLifecycleAmount.
-			proceeds := req.Amount
+			// Продавец получает цену листинга в валюте листинга (как на
+			// официальном сервере): оплату покупателя в TON по звёздному
+			// листингу конвертирует сервер по своему курсу.
+			proceeds := domain.StarGiftAmount{Currency: domain.StarGiftCurrency(listingCurrency), Amount: listingAmount}
 			if _, commission, err := s.creditPeerLifecycleAmount(ctx, tx, seller, req.BuyerUserID, proceeds,
 				domain.StarsReasonGiftResale, domain.Peer{Type: domain.PeerTypeUser, ID: req.BuyerUserID},
-				gift.ID, req.Date, "", starsLedgerExtra{giftIsUnique: true, transactionID: pairedTransactionID}); err != nil {
+				gift.ID, req.Date, "", starsLedgerExtra{giftIsUnique: true}); err != nil {
 				return err
 			} else {
 				commissionAmount = commission
@@ -1356,16 +1246,12 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE unique_star_gifts SET owner_peer_type=$2,owner_peer_id=$3,
-                         last_sale_date=$4,last_sale_currency=$5,last_sale_amount=$6,resale_ton_only=false,updated_at=now() WHERE id=$1`,
+                         last_sale_date=$4,last_sale_currency=$5,last_sale_amount=$6,updated_at=now() WHERE id=$1`,
 				uniqueID, string(req.To.Type), req.To.ID, req.Date, listingCurrency, listingAmount); err != nil {
 				return err
 			}
 			gift.Owner = req.To
 			gift.ResellAmount = nil
-			// Раунд 43: листинг закрыт покупкой — «только TON» больше не
-			// описывает подарок; иначе флаг переезжает к новому владельцу
-			// вместе со снимком в transferUniqueAction.
-			gift.ResaleTonOnly = false
 			gift.LastSaleDate = req.Date
 			gift.LastSaleAmount = &domain.StarGiftAmount{Currency: req.Amount.Currency, Amount: req.Amount.Amount}
 			sourceSaved = saved
@@ -1374,8 +1260,7 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 				saved.MsgID, saved.SavedID = 0, saved.ID
 			}
 			result.Saved, result.Unique, result.Balance = saved, gift, balance
-			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(gift, messageSenderID, domain.Peer{}, req.To, saved, req.To.Type == domain.PeerTypeUser && req.RecipientUnsaved)
-			domain.ApplyResaleComment(send.Media.ServiceAction.StarGiftUnique, req)
+			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(gift, messageSenderID, domain.Peer{}, req.To, saved)
 			resaleAmount := req.Amount
 			send.Media.ServiceAction.StarGiftUnique.ResaleAmount = &resaleAmount
 			resaleAmountField = resaleAmount
@@ -1430,7 +1315,7 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 			}
 			if req.To.Type == domain.PeerTypeChannel {
 				action := domain.ChannelMessageAction{Type: domain.ChannelActionStarGiftUnique,
-					StarGiftUnique: transferUniqueAction(result.Unique, messageSenderID, domain.Peer{}, req.To, result.Saved, false)}
+					StarGiftUnique: transferUniqueAction(result.Unique, messageSenderID, domain.Peer{}, req.To, result.Saved)}
 				if err := NewChannelStore(tx).appendStarGiftAdminLogTx(ctx, tx, req.To.ID, req.BuyerUserID,
 					result.Saved.ID, req.Date, action); err != nil {
 					return err
@@ -1446,7 +1331,7 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 			// [user_emoji_status, new_message, edit_message] зафиксирован
 			// интеграционным тестом.
 			if seller.Type == domain.PeerTypeUser {
-				saleCard := transferUniqueAction(result.Unique, messageSenderID, domain.Peer{}, req.To, result.Saved, false)
+				saleCard := transferUniqueAction(result.Unique, messageSenderID, domain.Peer{}, req.To, result.Saved)
 				saleCard.ResaleAmount = &resaleAmountField
 				// Расписка о продаже не несёт живых capability-таймеров:
 				// подарок уже принадлежит покупателю.
@@ -1523,21 +1408,17 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 		}
 		// require_premium на коллекционных подарках — маркетинговый признак,
 		// покупка в канал разрешена независимо от подписки (как в user-ветке).
-		// Проблема C: общий публичный transaction_id у дебета покупателя и
-		// кредита продавца (см. PurchaseResaleStarGift).
-		pairedTransactionID := domain.NewStarsTransactionID(false)
 		balance, err := s.debitLifecycleAmount(ctx, tx, req.BuyerUserID, req.Amount, domain.StarsReasonGiftResale,
 			saved.Owner, req.Date, "",
-			starsLedgerExtra{giftID: uniqueID, giftIsUnique: true, transactionID: pairedTransactionID})
+			starsLedgerExtra{giftID: uniqueID, giftIsUnique: true})
 		if err != nil {
 			return err
 		}
 		var commissionAmount int64
-		// Раунд 31: продавец получает валюту покупателя (см. PurchaseResaleStarGift).
-		proceeds := req.Amount
+		proceeds := domain.StarGiftAmount{Currency: domain.StarGiftCurrency(listingCurrency), Amount: listingAmount}
 		if _, commission, err := s.creditPeerLifecycleAmount(ctx, tx, seller, req.BuyerUserID, proceeds,
 			domain.StarsReasonGiftResale, domain.Peer{Type: domain.PeerTypeUser, ID: req.BuyerUserID},
-			gift.ID, req.Date, "", starsLedgerExtra{giftIsUnique: true, transactionID: pairedTransactionID}); err != nil {
+			gift.ID, req.Date, "", starsLedgerExtra{giftIsUnique: true}); err != nil {
 			return err
 		} else {
 			commissionAmount = commission
@@ -1552,14 +1433,12 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE unique_star_gifts SET owner_peer_type=$2,owner_peer_id=$3,
-                 last_sale_date=$4,last_sale_currency=$5,last_sale_amount=$6,resale_ton_only=false,updated_at=now() WHERE id=$1`,
+                 last_sale_date=$4,last_sale_currency=$5,last_sale_amount=$6,updated_at=now() WHERE id=$1`,
 			uniqueID, string(req.To.Type), req.To.ID, req.Date, listingCurrency, listingAmount); err != nil {
 			return err
 		}
 		gift.Owner = req.To
 		gift.ResellAmount = nil
-		// Раунд 43: сброс «только TON» при покупке в канал — как в user-ветке.
-		gift.ResaleTonOnly = false
 		gift.LastSaleDate = req.Date
 		gift.LastSaleAmount = &domain.StarGiftAmount{Currency: req.Amount.Currency, Amount: req.Amount.Amount}
 		sourceSaved := saved
@@ -1588,7 +1467,7 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 			return err
 		}
 		action := domain.ChannelMessageAction{Type: domain.ChannelActionStarGiftUnique,
-			StarGiftUnique: transferUniqueAction(result.Unique, req.BuyerUserID, domain.Peer{}, req.To, result.Saved, false)}
+			StarGiftUnique: transferUniqueAction(result.Unique, req.BuyerUserID, domain.Peer{}, req.To, result.Saved)}
 		if err := NewChannelStore(tx).appendStarGiftAdminLogTx(ctx, tx, req.To.ID, req.BuyerUserID,
 			result.Saved.ID, req.Date, action); err != nil {
 			return err
@@ -1597,13 +1476,12 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 		// механизм, что и у прямого переноса подарка на канал (раунд 23).
 		notification := *action.StarGiftUnique
 		notification.Transferred = false
-		domain.ApplyResaleComment(&notification, req)
 		if err := enqueueChannelStarGiftUniqueNotifications(ctx, tx, result.Saved.ID, req.To.ID, req.Date,
 			channelStarGiftNotificationKindUnique, &notification, 0); err != nil {
 			return err
 		}
 		if seller.Type == domain.PeerTypeUser {
-			saleCard := transferUniqueAction(result.Unique, req.BuyerUserID, domain.Peer{}, req.To, result.Saved, false)
+			saleCard := transferUniqueAction(result.Unique, req.BuyerUserID, domain.Peer{}, req.To, result.Saved)
 			saleCard.ResaleAmount = &resaleAmount
 			// Расписка о продаже не несёт живых capability-таймеров:
 			// подарок уже принадлежит каналу.
@@ -1630,7 +1508,7 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 
 func lockSavedStarGiftByUniqueID(ctx context.Context, tx pgx.Tx, uniqueID int64) (domain.SavedStarGift, bool, error) {
 	row := tx.QueryRow(ctx, `SELECT p.id,p.owner_peer_type,p.owner_peer_id,p.from_user_id,p.gift_id,p.catalog_revision_id,
-         p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,COALESCE(p.paid_stars, 0),
+         p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,
          p.lifecycle_status,p.transfer_stars,p.can_export_at,p.can_transfer_at,p.can_resell_at,p.drop_original_details_stars,p.can_craft_at,
          p.message,COALESCE(p.message_entities,'[]'::jsonb)::text,COALESCE(p.unique_gift_id,0),p.upgrade_msg_id,p.pinned_order,
          COALESCE((SELECT array_agg(i.collection_id ORDER BY c.sort_order,i.collection_id) FROM star_gift_collection_items i
@@ -1932,8 +1810,7 @@ func (s *StarGiftLifecycleStore) ResolveStarGiftOffer(ctx context.Context, req d
 			result.Offer = locked
 			result.Unique = current
 			result.Saved = saved
-			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(current, req.OwnerUserID, domain.Peer{}, saved.Owner, saved,
-				saved.Owner.Type == domain.PeerTypeUser && req.RecipientUnsavedFor != nil && req.RecipientUnsavedFor(locked.BuyerUserID))
+			send.Media.ServiceAction.StarGiftUnique = transferUniqueAction(current, req.OwnerUserID, domain.Peer{}, saved.Owner, saved)
 			send.Media.ServiceAction.StarGiftUnique.FromOffer = true
 			resaleAmount := locked.Price
 			send.Media.ServiceAction.StarGiftUnique.ResaleAmount = &resaleAmount
@@ -2178,7 +2055,7 @@ func (s *StarGiftLifecycleStore) transferStarGiftWithoutPrivateMessage(ctx conte
 		// = канал-источник («{канал} передал(а) {канал-получатель} подарок!»),
 		// выполнявший передачу аккаунт владельца в подписи не участвует.
 		transfer := transferUniqueAction(unique, req.ActorUserID,
-			transferActionSourceOwner(sourceSaved.Owner.Type == domain.PeerTypeChannel, sourceSaved.Owner), req.To, saved, false)
+			transferActionSourceOwner(sourceSaved.Owner.Type == domain.PeerTypeChannel, sourceSaved.Owner), req.To, saved)
 		action := domain.ChannelMessageAction{Type: domain.ChannelActionStarGiftUnique,
 			StarGiftUnique: transfer}
 		if err := NewChannelStore(tx).appendStarGiftAdminLogTx(ctx, tx, req.To.ID, req.ActorUserID, saved.ID, req.Date, action); err != nil {
@@ -2267,26 +2144,16 @@ func ensureNoStarGiftMarketConflict(ctx context.Context, tx pgx.Tx, uniqueID int
 	return nil
 }
 
-// transferUniqueAction строит messageActionStarGiftUnique передачи/покупки.
-// recipientUnsaved — агрегатный флаг «не отображать в профиле получателя»:
-// раунд 45 вычисляет его из настроек конфиденциальности получателя
-// (privacyKeyStarGiftsAutoSave + исключения), и флаг saved сообщения обязан
-// повторять его — строка «скрыт/показан в профиле» в сервисном сообщении
-// следует приватности получателя, как и сетка профиля. Канальные получатели
-// всегда Saved=true (правило auto-save приватности действует на личные
-// профили).
-func transferUniqueAction(unique domain.UniqueStarGift, fromUserID int64, from domain.Peer, to domain.Peer, saved domain.SavedStarGift, recipientUnsaved bool) *domain.MessageStarGiftUniqueAction {
+func transferUniqueAction(unique domain.UniqueStarGift, fromUserID int64, from domain.Peer, to domain.Peer, saved domain.SavedStarGift) *domain.MessageStarGiftUniqueAction {
 	peer := to
 	savedID := saved.SavedID
 	canCraftAt := saved.CanCraftAt
 	fromPeer := domain.Peer{}
-	savedFlag := true
 	if to.Type == domain.PeerTypeUser {
 		// peer and saved_id are a shared channel-only TL flag. A user-owned
 		// transferred gift is managed by this action message's id.
 		peer = domain.Peer{}
 		savedID = 0
-		savedFlag = !recipientUnsaved
 		// from_id у приватных копий личной передачи должен отсутствовать:
 		// клиенты берут актора из messageService.from_id, иначе подписи
 		// строятся от неверной стороны («продавец купил вам подарок» вместо
@@ -2312,7 +2179,7 @@ func transferUniqueAction(unique domain.UniqueStarGift, fromUserID int64, from d
 		}
 	}
 	return &domain.MessageStarGiftUniqueAction{Gift: unique, FromUserID: fromUserID, FromPeer: fromPeer, Peer: peer,
-		SavedID: savedID, Transferred: true, Saved: savedFlag, CanExportAt: saved.CanExportAt,
+		SavedID: savedID, Transferred: true, Saved: true, CanExportAt: saved.CanExportAt,
 		TransferStars: saved.TransferStars, CanTransferAt: saved.CanTransferAt, CanResellAt: saved.CanResellAt,
 		DropOriginalDetailsStars: saved.DropOriginalDetailsStars, CanCraftAt: canCraftAt}
 }
@@ -2323,9 +2190,6 @@ type starsLedgerExtra struct {
 	giftID       int64
 	giftIsUnique bool
 	refunded     bool
-	// transactionID — явный публичный идентификатор для парных переводов
-	// «аккаунт -> аккаунт» (проблема C): дебет и кредит делят один ID.
-	transactionID string
 }
 
 func (s *StarGiftLifecycleStore) debitLifecycleAmount(ctx context.Context, tx pgx.Tx, userID int64, amount domain.StarGiftAmount,
@@ -2333,7 +2197,6 @@ func (s *StarGiftLifecycleStore) debitLifecycleAmount(ctx context.Context, tx pg
 	flags := domain.StarsLedgerFlags{}
 	if len(extra) > 0 {
 		flags.GiftID, flags.GiftIsUnique, flags.Refunded = extra[0].giftID, extra[0].giftIsUnique, extra[0].refunded
-		flags.TransactionID = extra[0].transactionID
 	}
 	if amount.Amount == 0 {
 		var balance domain.StarsBalance
@@ -2386,7 +2249,6 @@ func (s *StarGiftLifecycleStore) creditLifecycleAmount(ctx context.Context, tx p
 	flags := domain.StarsLedgerFlags{}
 	if len(extra) > 0 {
 		flags.GiftID, flags.GiftIsUnique, flags.Refunded = extra[0].giftID, extra[0].giftIsUnique, extra[0].refunded
-		flags.TransactionID = extra[0].transactionID
 	}
 	if amount.Currency == domain.StarGiftCurrencyTON {
 		if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,$2,false)
@@ -2409,14 +2271,10 @@ func insertTonTxnFull(ctx context.Context, tx pgx.Tx, userID, amount int64, reas
 	if flags.GiftID > 0 {
 		giftID = flags.GiftID
 	}
-	transactionID := flags.TransactionID
-	if transactionID == "" {
-		transactionID = domain.NewStarsTransactionID(true)
-	}
 	_, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,peer_type,peer_id,date,
         transaction_id,refunded,gift_id,gift_is_unique)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, userID, amount, string(reason), nullableStarGiftPeerType(peer),
-		nullableStarGiftPeerID(peer), date, transactionID, flags.Refunded, giftID, flags.GiftIsUnique)
+		nullableStarGiftPeerID(peer), date, domain.NewStarsTransactionID(true), flags.Refunded, giftID, flags.GiftIsUnique)
 	return err
 }
 
@@ -2432,7 +2290,6 @@ func (s *StarGiftLifecycleStore) creditPeerLifecycleAmount(ctx context.Context, 
 	flags := domain.StarsLedgerFlags{GiftID: giftID}
 	if len(extra) > 0 {
 		flags.GiftIsUnique, flags.Refunded = extra[0].giftIsUnique, extra[0].refunded
-		flags.TransactionID = extra[0].transactionID
 	}
 	permille := s.market.StarsProceedsPermille
 	if amount.Currency == domain.StarGiftCurrencyTON {
@@ -2445,8 +2302,7 @@ func (s *StarGiftLifecycleStore) creditPeerLifecycleAmount(ctx context.Context, 
 	if owner.Type == domain.PeerTypeUser {
 		if proceeds > 0 {
 			if err := s.creditLifecycleAmount(ctx, tx, owner.ID, credited, reason, counterparty, date, title,
-				starsLedgerExtra{giftID: giftID, giftIsUnique: flags.GiftIsUnique, refunded: flags.Refunded,
-					transactionID: flags.TransactionID}); err != nil {
+				starsLedgerExtra{giftID: giftID, giftIsUnique: flags.GiftIsUnique, refunded: flags.Refunded}); err != nil {
 				return 0, 0, err
 			}
 		}
@@ -2472,14 +2328,10 @@ func (s *StarGiftLifecycleStore) creditPeerLifecycleAmount(ctx context.Context, 
                         RETURNING balance_nanoton`, owner.ID, proceeds).Scan(&balance); err != nil {
 			return 0, 0, err
 		}
-		channelTransactionID := flags.TransactionID
-		if channelTransactionID == "" {
-			channelTransactionID = domain.NewStarsTransactionID(true)
-		}
 		if _, err := tx.Exec(ctx, `INSERT INTO channel_ton_transactions
                         (channel_id,actor_user_id,amount_nanoton,reason,peer_type,peer_id,gift_id,date,transaction_id,refunded,gift_is_unique)
                         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, owner.ID, actorUserID, proceeds, string(reason),
-			string(counterparty.Type), counterparty.ID, giftID, date, channelTransactionID,
+			string(counterparty.Type), counterparty.ID, giftID, date, domain.NewStarsTransactionID(true),
 			flags.Refunded, flags.GiftIsUnique); err != nil {
 			return 0, 0, err
 		}
@@ -2494,14 +2346,10 @@ func (s *StarGiftLifecycleStore) creditPeerLifecycleAmount(ctx context.Context, 
                 RETURNING balance`, owner.ID, proceeds).Scan(&balance); err != nil {
 		return 0, 0, err
 	}
-	channelTransactionID := flags.TransactionID
-	if channelTransactionID == "" {
-		channelTransactionID = domain.NewStarsTransactionID(false)
-	}
 	if _, err := tx.Exec(ctx, `INSERT INTO channel_stars_transactions
                 (channel_id,actor_user_id,amount,reason,peer_type,peer_id,gift_id,date,transaction_id,refunded,gift_is_unique)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, owner.ID, actorUserID, proceeds, string(reason),
-		string(counterparty.Type), counterparty.ID, giftID, date, channelTransactionID,
+		string(counterparty.Type), counterparty.ID, giftID, date, domain.NewStarsTransactionID(false),
 		flags.Refunded, flags.GiftIsUnique); err != nil {
 		return 0, 0, err
 	}
@@ -2529,7 +2377,7 @@ func (s *StarGiftLifecycleStore) loadTransferReplay(ctx context.Context, req dom
 
 func savedStarGiftByUniqueID(ctx context.Context, db sqlcgen.DBTX, uniqueID int64) (domain.SavedStarGift, bool, error) {
 	row := db.QueryRow(ctx, `SELECT p.id,p.owner_peer_type,p.owner_peer_id,p.from_user_id,p.gift_id,p.catalog_revision_id,
-         p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,COALESCE(p.paid_stars, 0),
+         p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,
          p.lifecycle_status,p.transfer_stars,p.can_export_at,p.can_transfer_at,p.can_resell_at,p.drop_original_details_stars,p.can_craft_at,
          p.message,COALESCE(p.message_entities,'[]'::jsonb)::text,COALESCE(p.unique_gift_id,0),p.upgrade_msg_id,p.pinned_order,
          COALESCE((SELECT array_agg(i.collection_id ORDER BY c.sort_order,i.collection_id) FROM star_gift_collection_items i
@@ -2743,98 +2591,6 @@ func (s *StarGiftLifecycleStore) TonBalance(ctx context.Context, userID int64) (
 	return balance, err
 }
 
-// TonTotalReceived — «Всего поступлений» TON (раунд 47, статистика пополнения
-// баланса): сумма кредитных проводок личного TON-леджера (amount_nanoton>0)
-// за всё время, без вычета списаний.
-func (s *StarGiftLifecycleStore) TonTotalReceived(ctx context.Context, userID int64) (int64, error) {
-	if s == nil || s.db == nil || userID <= 0 {
-		return 0, nil
-	}
-	var total int64
-	if err := s.db.QueryRow(ctx, `SELECT COALESCE(SUM(amount_nanoton),0) FROM ton_transactions WHERE user_id=$1 AND amount_nanoton > 0`, userID).
-		Scan(&total); err != nil {
-		return 0, fmt.Errorf("sum ton received: %w", err)
-	}
-	return total, nil
-}
-
-// TonReceivedDaily — дневные суммы кредитных проводок личного TON-леджера
-// (раунд 48, график статистики баланса). Семантика совпадает с
-// StarsStore.ReceivedDaily: Day — UTC-нулевой unix-день, Amount —
-// amount_nanoton за день; дни без поступлений отсутствуют.
-func (s *StarGiftLifecycleStore) TonReceivedDaily(ctx context.Context, userID int64) ([]domain.StarsDailyPoint, error) {
-	if s == nil || s.db == nil || userID <= 0 {
-		return nil, nil
-	}
-	rows, err := s.db.Query(ctx, `
-SELECT (date - (date % 86400)) AS day, SUM(amount_nanoton)
-FROM ton_transactions WHERE user_id=$1 AND amount_nanoton > 0
-GROUP BY 1 ORDER BY 1`, userID)
-	if err != nil {
-		return nil, fmt.Errorf("sum ton received daily: %w", err)
-	}
-	defer rows.Close()
-	out := make([]domain.StarsDailyPoint, 0, 8)
-	for rows.Next() {
-		var point domain.StarsDailyPoint
-		if err := rows.Scan(&point.Day, &point.Amount); err != nil {
-			return nil, fmt.Errorf("scan ton received daily: %w", err)
-		}
-		out = append(out, point)
-	}
-	return out, rows.Err()
-}
-
-// ChannelStarsReceivedDaily — дневные суммы кредитных проводок канального
-// Stars-леджера (раунд 48, график статистики баланса канала).
-func (s *StarGiftLifecycleStore) ChannelStarsReceivedDaily(ctx context.Context, channelID int64) ([]domain.StarsDailyPoint, error) {
-	if s == nil || s.db == nil || channelID <= 0 {
-		return nil, nil
-	}
-	rows, err := s.db.Query(ctx, `
-SELECT (date - (date % 86400)) AS day, SUM(amount)
-FROM channel_stars_transactions WHERE channel_id=$1 AND amount > 0
-GROUP BY 1 ORDER BY 1`, channelID)
-	if err != nil {
-		return nil, fmt.Errorf("sum channel stars received daily: %w", err)
-	}
-	defer rows.Close()
-	out := make([]domain.StarsDailyPoint, 0, 8)
-	for rows.Next() {
-		var point domain.StarsDailyPoint
-		if err := rows.Scan(&point.Day, &point.Amount); err != nil {
-			return nil, fmt.Errorf("scan channel stars received daily: %w", err)
-		}
-		out = append(out, point)
-	}
-	return out, rows.Err()
-}
-
-// ChannelTonReceivedDaily — дневные суммы кредитных проводок канального
-// TON-леджера (раунд 48, график статистики баланса канала).
-func (s *StarGiftLifecycleStore) ChannelTonReceivedDaily(ctx context.Context, channelID int64) ([]domain.StarsDailyPoint, error) {
-	if s == nil || s.db == nil || channelID <= 0 {
-		return nil, nil
-	}
-	rows, err := s.db.Query(ctx, `
-SELECT (date - (date % 86400)) AS day, SUM(amount_nanoton)
-FROM channel_ton_transactions WHERE channel_id=$1 AND amount_nanoton > 0
-GROUP BY 1 ORDER BY 1`, channelID)
-	if err != nil {
-		return nil, fmt.Errorf("sum channel ton received daily: %w", err)
-	}
-	defer rows.Close()
-	out := make([]domain.StarsDailyPoint, 0, 8)
-	for rows.Next() {
-		var point domain.StarsDailyPoint
-		if err := rows.Scan(&point.Day, &point.Amount); err != nil {
-			return nil, fmt.Errorf("scan channel ton received daily: %w", err)
-		}
-		out = append(out, point)
-	}
-	return out, rows.Err()
-}
-
 func (s *StarGiftLifecycleStore) ensureTonGrantTx(ctx context.Context, tx pgx.Tx, userID int64, date int) (int64, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,0,false)
 ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
@@ -2875,7 +2631,7 @@ func (s *StarGiftLifecycleStore) TonTransactions(ctx context.Context, userID int
 	}
 	where, order, args := starsTransactionQueryParts("user_id", "amount_nanoton", userID, query)
 	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),user_id,COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'') FROM ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
+amount_nanoton,date,reason,refunded FROM ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
 	if err != nil {
 		return domain.TonTransactionPage{}, err
 	}
@@ -2885,7 +2641,7 @@ amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,f
 		var item domain.TonTransaction
 		var peerType string
 		if err := rows.Scan(&item.ID, &item.TransactionID, &item.UserID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-			&item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
+			&item.Amount, &item.Date, &item.Reason, &item.Refunded); err != nil {
 			return domain.TonTransactionPage{}, err
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -2913,7 +2669,7 @@ func (s *StarGiftLifecycleStore) TonTransactionsByID(ctx context.Context, userID
 		return nil, nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),user_id,COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'') FROM ton_transactions WHERE user_id=$1 AND transaction_id = ANY($2)`, userID, ids)
+amount_nanoton,date,reason,refunded FROM ton_transactions WHERE user_id=$1 AND transaction_id = ANY($2)`, userID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2923,7 +2679,7 @@ amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,f
 		var item domain.TonTransaction
 		var peerType string
 		if err := rows.Scan(&item.ID, &item.TransactionID, &item.UserID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-			&item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
+			&item.Amount, &item.Date, &item.Reason, &item.Refunded); err != nil {
 			return nil, err
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -2963,7 +2719,7 @@ func (s *StarGiftLifecycleStore) ChannelStarsTransactions(ctx context.Context, c
 	}
 	where, order, args := starsTransactionQueryParts("channel_id", "amount", channelID, query)
 	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),amount,date,reason,
-refunded,COALESCE(gift_id,0),gift_is_unique,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
+refunded,COALESCE(gift_id,0),gift_is_unique
 FROM channel_stars_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
 	if err != nil {
 		return domain.StarsTransactionPage{}, err
@@ -2974,7 +2730,7 @@ FROM channel_stars_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`,
 		var item domain.StarsTransaction
 		var peerType string
 		if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.Amount, &item.Date, &item.Reason,
-			&item.Refunded, &item.GiftID, &item.GiftIsUnique, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
+			&item.Refunded, &item.GiftID, &item.GiftIsUnique); err != nil {
 			return domain.StarsTransactionPage{}, err
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -3000,7 +2756,7 @@ func (s *StarGiftLifecycleStore) ChannelStarsTransactionsByID(ctx context.Contex
 		return nil, nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),amount,date,reason,
-refunded,COALESCE(gift_id,0),gift_is_unique,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
+refunded,COALESCE(gift_id,0),gift_is_unique
 FROM channel_stars_transactions WHERE channel_id=$1 AND transaction_id = ANY($2)`, channelID, ids)
 	if err != nil {
 		return nil, err
@@ -3028,7 +2784,7 @@ func (s *StarGiftLifecycleStore) ChannelTonTransactions(ctx context.Context, cha
 	}
 	where, order, args := starsTransactionQueryParts("channel_id", "amount_nanoton", channelID, query)
 	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
+amount_nanoton,date,reason,refunded
 FROM channel_ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, args...)
 	if err != nil {
 		return domain.TonTransactionPage{}, err
@@ -3039,7 +2795,7 @@ FROM channel_ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, a
 		var item domain.TonTransaction
 		var peerType string
 		if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-			&item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
+			&item.Amount, &item.Date, &item.Reason, &item.Refunded); err != nil {
 			return domain.TonTransactionPage{}, err
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -3065,7 +2821,7 @@ func (s *StarGiftLifecycleStore) ChannelTonTransactionsByID(ctx context.Context,
 		return nil, nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(transaction_id,''),COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),gift_is_unique,
-amount_nanoton,date,reason,refunded,COALESCE(processing,false),COALESCE(failed,false),COALESCE(title,''),COALESCE(description,'')
+amount_nanoton,date,reason,refunded
 FROM channel_ton_transactions WHERE channel_id=$1 AND transaction_id = ANY($2)`, channelID, ids)
 	if err != nil {
 		return nil, err
@@ -3076,7 +2832,7 @@ FROM channel_ton_transactions WHERE channel_id=$1 AND transaction_id = ANY($2)`,
 		var item domain.TonTransaction
 		var peerType string
 		if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.GiftID, &item.GiftIsUnique,
-			&item.Amount, &item.Date, &item.Reason, &item.Refunded, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
+			&item.Amount, &item.Date, &item.Reason, &item.Refunded); err != nil {
 			return nil, err
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -3102,7 +2858,7 @@ func scanStarsTransactionsByID(rows pgx.Rows, ids []string) ([]domain.StarsTrans
 		var item domain.StarsTransaction
 		var peerType string
 		if err := rows.Scan(&item.ID, &item.TransactionID, &peerType, &item.Peer.ID, &item.Amount, &item.Date, &item.Reason,
-			&item.Refunded, &item.GiftID, &item.GiftIsUnique, &item.Processing, &item.Failed, &item.Title, &item.Description); err != nil {
+			&item.Refunded, &item.GiftID, &item.GiftIsUnique); err != nil {
 			return nil, err
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -3120,259 +2876,6 @@ func scanStarsTransactionsByID(rows pgx.Rows, ids []string) ([]domain.StarsTrans
 	return out, nil
 }
 
-// insertAdminLedgerTxnText 写一条带 title/description（раунд 54，админ-комментарий
-// транзакции）的用户流水 (ton_transactions; колонка суммы — amount_nanoton)。
-// Раунд 55: возвращает публичный transaction_id записанной строки — сервисное
-// сообщение messageActionGiftTon должно ссылаться на реальную транзакцию.
-func insertAdminLedgerTxnText(ctx context.Context, tx pgx.Tx, ownerID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (string, error) {
-	transactionID := domain.NewStarsTransactionID(true)
-	_, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,peer_type,peer_id,date,transaction_id,title,description)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, ownerID, amount, string(reason), nullableStarGiftPeerType(peer),
-		nullableStarGiftPeerID(peer), date, transactionID, title, desc)
-	if err != nil {
-		return "", err
-	}
-	return transactionID, nil
-}
-
-// adminLedgerTable — сводка целевой таблицы леджера для adminCreditChannelLedger.
-type adminLedgerTable struct {
-	name        string
-	ownerColumn string
-	ton         bool
-}
-
-// AdminCreditTon (раунд 54; раунд 55 возвращает публичный transaction_id) —
-// административная выдача TON в пользовательский леджер: ensure-грант (ленивая
-// инициализация баланса) + кредит + строка ton_transactions с опциональным
-// комментарием. Атомарно одной транзакцией.
-func (s *StarGiftLifecycleStore) AdminCreditTon(ctx context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if userID <= 0 || amount <= 0 {
-		return 0, "", domain.ErrStarsInvalidAmount
-	}
-	var balance int64
-	var transactionID string
-	err := withTx(ctx, s.db, "admin credit ton", func(tx pgx.Tx) error {
-		if _, err := s.ensureTonGrantTx(ctx, tx, userID, date); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
-WHERE user_id=$1 RETURNING balance_nanoton`, userID, amount).Scan(&balance); err != nil {
-			return err
-		}
-		id, err := insertAdminLedgerTxnText(ctx, tx, userID, amount, reason, peer, date, title, desc)
-		transactionID = id
-		return err
-	})
-	if err != nil {
-		return 0, "", err
-	}
-	return balance, transactionID, nil
-}
-
-// AdminDebitTon (раунд 55) — списание TON с пользовательского леджера от имени
-// 777000: атомарная проверка остатка (BALANCE_TOO_LOW при недостатке) + строка
-// ton_transactions. Используется командами служебных аккаунтов, когда
-// отправителем средств назначен обычный аккаунт.
-func (s *StarGiftLifecycleStore) AdminDebitTon(ctx context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if userID <= 0 || amount <= 0 {
-		return 0, "", domain.ErrStarsInvalidAmount
-	}
-	var balance int64
-	var transactionID string
-	err := withTx(ctx, s.db, "admin debit ton", func(tx pgx.Tx) error {
-		if _, err := s.ensureTonGrantTx(ctx, tx, userID, date); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
-WHERE user_id=$1 AND balance_nanoton>=$2 RETURNING balance_nanoton`, userID, amount).Scan(&balance); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return domain.ErrStarsInsufficient
-			}
-			return err
-		}
-		id, err := insertAdminLedgerTxnText(ctx, tx, userID, -amount, reason, peer, date, title, desc)
-		transactionID = id
-		return err
-	})
-	if err != nil {
-		return 0, "", err
-	}
-	return balance, transactionID, nil
-}
-
-// AdminCreditChannelStars (раунд 54; раунд 55 возвращает transaction_id) —
-// выдача звёзд в канальный/групповой леджер (channel_stars_balances +
-// channel_stars_transactions). Actor в транзакции — системный аккаунт 777000:
-// колонка NOT NULL, а выдача не привязана к учётке администратора, выполнявшего
-// команду.
-func (s *StarGiftLifecycleStore) AdminCreditChannelStars(ctx context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	return s.adminCreditChannelLedger(ctx, adminLedgerTable{name: "channel_stars_transactions", ownerColumn: "channel_id"},
-		"channel_stars_balances", "balance", false, channelID, amount, reason, peer, date, title, desc)
-}
-
-// AdminCreditChannelTon (раунд 54; раунд 55 возвращает transaction_id) —
-// TON-аналог по channel_ton_* таблицам (баланс в нанотонах).
-func (s *StarGiftLifecycleStore) AdminCreditChannelTon(ctx context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	return s.adminCreditChannelLedger(ctx, adminLedgerTable{name: "channel_ton_transactions", ownerColumn: "channel_id", ton: true},
-		"channel_ton_balances", "balance_nanoton", true, channelID, amount, reason, peer, date, title, desc)
-}
-
-func (s *StarGiftLifecycleStore) adminCreditChannelLedger(ctx context.Context, table adminLedgerTable,
-	balanceTable, balanceColumn string, ton bool, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if channelID <= 0 || amount <= 0 {
-		return 0, "", domain.ErrStarsInvalidAmount
-	}
-	var balance int64
-	var transactionID string
-	err := withTx(ctx, s.db, "admin credit channel ledger", func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO `+balanceTable+`(`+table.ownerColumn+`,`+balanceColumn+`) VALUES($1,$2)
-ON CONFLICT(`+table.ownerColumn+`) DO UPDATE SET `+balanceColumn+`=`+balanceTable+`.`+balanceColumn+`+EXCLUDED.`+balanceColumn+`,updated_at=now()
-RETURNING `+balanceColumn, channelID, amount).Scan(&balance); err != nil {
-			return err
-		}
-		transactionID = domain.NewStarsTransactionID(ton)
-		amountColumn := "amount"
-		if ton {
-			amountColumn = "amount_nanoton"
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO `+table.name+`(`+table.ownerColumn+`,actor_user_id,`+amountColumn+`,reason,peer_type,peer_id,date,transaction_id,title,description)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, channelID, domain.OfficialSystemUserID, amount, string(reason),
-			string(peer.Type), peer.ID, date, transactionID, title, desc)
-		return err
-	})
-	if err != nil {
-		return 0, "", err
-	}
-	return balance, transactionID, nil
-}
-
-// EmojiStakeGame (раунд 55) — состояние игры «Emoji Stake» с ленивым созданием:
-// у нового игрока строка отсутствует — она создаётся с новым game_hash (меню
-// игры всегда выдаёт валидный hash раунда).
-func (s *StarGiftLifecycleStore) EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error) {
-	if userID <= 0 {
-		return domain.EmojiStakeState{}, domain.ErrEmojiStakeInvalid
-	}
-	var row domain.EmojiStakeState
-	err := s.db.QueryRow(ctx, `SELECT user_id,game_hash,prev_stake,current_streak,
-COALESCE(EXTRACT(EPOCH FROM updated_at)::bigint, 0) FROM emoji_stake_state WHERE user_id=$1`, userID).
-		Scan(&row.UserID, &row.GameHash, &row.PrevStake, &row.CurrentStreak, &row.UpdatedAt)
-	if err == nil {
-		return row, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return domain.EmojiStakeState{}, fmt.Errorf("emoji stake state: %w", err)
-	}
-	hash, err := newEmojiStakeGameHash()
-	if err != nil {
-		return domain.EmojiStakeState{}, err
-	}
-	_, err = s.db.Exec(ctx, `INSERT INTO emoji_stake_state(user_id,game_hash,prev_stake,current_streak,updated_at)
-VALUES($1,$2,0,0,to_timestamp($3))
-ON CONFLICT(user_id) DO NOTHING`, userID, hash, now)
-	if err != nil {
-		return domain.EmojiStakeState{}, fmt.Errorf("emoji stake state create: %w", err)
-	}
-	// Гонка двух первых чтений: перечитываем строку, чтобы вернуть hash победителя.
-	err = s.db.QueryRow(ctx, `SELECT user_id,game_hash,prev_stake,current_streak,
-COALESCE(EXTRACT(EPOCH FROM updated_at)::bigint, 0) FROM emoji_stake_state WHERE user_id=$1`, userID).
-		Scan(&row.UserID, &row.GameHash, &row.PrevStake, &row.CurrentStreak, &row.UpdatedAt)
-	if err != nil {
-		return domain.EmojiStakeState{}, fmt.Errorf("emoji stake state reload: %w", err)
-	}
-	return row, nil
-}
-
-// EmojiStakeSettle (раунд 55) — атомарный раунд «Emoji Stake»: ensure-грант
-// TON-баланса, атомарное списание ставки (BALANCE_TOO_LOW при недостатке),
-// опциональное зачисление выигрыша (обе строки с заголовком «Emoji Stake» и
-// peer 777000) и ротация состояния с новым game_hash.
-func (s *StarGiftLifecycleStore) EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error) {
-	if req.UserID <= 0 || req.StakeNanoton <= 0 || req.PayoutNanoton < 0 || req.DiceValue < domain.DiceRollMin ||
-		req.DiceValue > domain.DiceRollMax || req.Reason == "" || req.Title == "" || req.Date <= 0 {
-		return domain.EmojiStakeResult{}, domain.ErrEmojiStakeInvalid
-	}
-	newHash, err := newEmojiStakeGameHash()
-	if err != nil {
-		return domain.EmojiStakeResult{}, err
-	}
-	var result domain.EmojiStakeResult
-	err = withTx(ctx, s.db, "emoji stake settle", func(tx pgx.Tx) error {
-		if _, err := s.ensureTonGrantTx(ctx, tx, req.UserID, req.Date); err != nil {
-			return err
-		}
-		// Списание ставки: атомарная проверка остатка — 0 строк (ErrNoRows)
-		// означает недостаток средств (BALANCE_TOO_LOW в rpc-маппинге).
-		var balanceAfter int64
-		if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
-WHERE user_id=$1 AND balance_nanoton>=$2 RETURNING balance_nanoton`, req.UserID, req.StakeNanoton).Scan(&balanceAfter); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return domain.ErrEmojiStakeInsufficient
-			}
-			return err
-		}
-		// Строка списания от имени 777000 (id строки вернём вызывающей стороне).
-		debitPeer := domain.Peer{Type: domain.PeerTypeUser, ID: domain.OfficialSystemUserID}
-		debitID, err := insertAdminLedgerTxnText(ctx, tx, req.UserID, -req.StakeNanoton, req.Reason, debitPeer, req.Date, req.Title, "")
-		if err != nil {
-			return err
-		}
-		// Выигрыш зачисляется от имени 777000 той же транзакцией.
-		// Раунд 57 (исправление раунда 55): раньше выплатой была ТОЛЬКО строка
-		// леджера — баланс ton_balances не увеличивался, поэтому ставка
-		// списывалась, а выигрыш не попадал на баланс «транзакция создана,
-		// но средства не зачислены». Кредит теперь применяет и проводку,
-		// и UPDATE баланса.
-		creditID := ""
-		if req.PayoutNanoton > 0 {
-			if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
-WHERE user_id=$1 RETURNING balance_nanoton`, req.UserID, req.PayoutNanoton).Scan(&balanceAfter); err != nil {
-				return err
-			}
-			id, err := insertAdminLedgerTxnText(ctx, tx, req.UserID, req.PayoutNanoton, req.Reason, debitPeer, req.Date, req.Title, "")
-			if err != nil {
-				return err
-			}
-			creditID = id
-		}
-		// Серия: победа продлевает, проигрыш сбрасывает.
-		streak := 0
-		if req.PayoutNanoton > 0 {
-			if err := tx.QueryRow(ctx, `SELECT COALESCE(current_streak, 0) FROM emoji_stake_state WHERE user_id=$1`, req.UserID).Scan(&streak); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			streak++
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO emoji_stake_state(user_id,game_hash,prev_stake,current_streak,updated_at)
-VALUES($1,$2,$3,$4,now())
-ON CONFLICT(user_id) DO UPDATE SET game_hash=EXCLUDED.game_hash,prev_stake=EXCLUDED.prev_stake,
-current_streak=EXCLUDED.current_streak,updated_at=now()`, req.UserID, newHash, req.StakeNanoton, streak); err != nil {
-			return err
-		}
-		result = domain.EmojiStakeResult{
-			State: domain.EmojiStakeState{
-				UserID: req.UserID, GameHash: newHash, PrevStake: req.StakeNanoton,
-				CurrentStreak: streak, UpdatedAt: req.Date,
-			},
-			PayoutNanoton: req.PayoutNanoton,
-			DebitID:       debitID,
-			CreditID:      creditID,
-		}
-		return nil
-	})
-	if err != nil {
-		return domain.EmojiStakeResult{}, err
-	}
-	return result, nil
-}
-
 func lifecycleCommandRandomID(parts ...any) int64 {
 	sum := sha256.Sum256([]byte(fmt.Sprint(parts...)))
 	id := int64(binary.LittleEndian.Uint64(sum[:8]) & 0x7fffffffffffffff)
@@ -3380,17 +2883,6 @@ func lifecycleCommandRandomID(parts ...any) int64 {
 		return 1
 	}
 	return id
-}
-
-// newEmojiStakeGameHash (раунд 55) — свежий hash раунда «Emoji Stake»:
-// 32 hex-символа из криптографического источника. Клиент предъявляет hash
-// обратно в inputMediaStakeDice, поэтому предсказуемость недопустима.
-func newEmojiStakeGameHash() (string, error) {
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("emoji stake game hash: %w", err)
-	}
-	return hex.EncodeToString(buf), nil
 }
 
 func validLifecyclePeer(peer domain.Peer) bool {

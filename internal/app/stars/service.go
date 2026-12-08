@@ -64,33 +64,6 @@ func (s *Service) GetBalance(ctx context.Context, userID int64) (domain.StarsBal
 	return s.ensureGranted(ctx, userID)
 }
 
-// TotalReceived возвращает «Всего поступлений» (раунд 47, статистика
-// пополнения баланса): сумму кредитных проводок леджера за всё время.
-// Реализуется опционально — изолированные фейковые stores без метода дают 0
-// (RPC-слой трактует отсутствие как «статистика недоступна», как для TON).
-func (s *Service) TotalReceived(ctx context.Context, userID int64) (int64, error) {
-	reader, ok := s.store.(interface {
-		TotalReceived(ctx context.Context, userID int64) (int64, error)
-	})
-	if !ok || userID <= 0 {
-		return 0, nil
-	}
-	return reader.TotalReceived(ctx, userID)
-}
-
-// ReceivedDaily возвращает дневные суммы кредитных проводок (раунд 48, график
-// статистики баланса). Опционально, как TotalReceived: сторы без метода дают
-// пустую серию — RPC оставляет нейтральный StatsGraphError-стаб.
-func (s *Service) ReceivedDaily(ctx context.Context, userID int64) ([]domain.StarsDailyPoint, error) {
-	reader, ok := s.store.(interface {
-		ReceivedDaily(ctx context.Context, userID int64) ([]domain.StarsDailyPoint, error)
-	})
-	if !ok || userID <= 0 {
-		return nil, nil
-	}
-	return reader.ReceivedDaily(ctx, userID)
-}
-
 // Credit 为账号入账（amount>0）。
 func (s *Service) Credit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error) {
 	if amount <= 0 {
@@ -106,18 +79,6 @@ func (s *Service) CreditFlags(ctx context.Context, userID, amount int64, reason 
 	}
 	// 无对手方文本：礼物/退款由客户端按 flags 与 stargift 本地化渲染。
 	return s.store.CreditFlags(ctx, userID, amount, reason, peer, int(s.now().Unix()), "", "", flags)
-}
-
-// CreditWithTransactionID (раунд 55) — кредит с заранее заданным публичным
-// transaction_id и опциональным описанием транзакции: админ-выдача звёзд
-// привязывает сервисное сообщение messageActionGiftStars к строке леджера.
-func (s *Service) CreditWithTransactionID(ctx context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, title, desc, transactionID string) (domain.StarsBalance, error) {
-	if amount <= 0 {
-		return domain.StarsBalance{}, domain.ErrStarsInvalidAmount
-	}
-	return s.store.CreditFlags(ctx, userID, amount, reason, peer, int(s.now().Unix()), title, desc,
-		domain.StarsLedgerFlags{TransactionID: transactionID})
 }
 
 // Debit 从账号扣款（amount>0），余额不足返回 domain.ErrStarsInsufficient。
@@ -147,35 +108,6 @@ func (s *Service) ListTransactionsByID(ctx context.Context, userID int64, ids []
 		return nil, err
 	}
 	return s.store.ListTransactionsByID(ctx, userID, ids)
-}
-
-// RefundPaidMessages гасит проводки платных сообщений payer'а в пользу owner'а
-// (account.toggleNoPaidMessagesException(refund_charged=true)).
-func (s *Service) RefundPaidMessages(ctx context.Context, ownerUserID, payerUserID int64) (domain.PaidMessagesRefund, error) {
-	if ownerUserID <= 0 || payerUserID <= 0 || ownerUserID == payerUserID {
-		return domain.PaidMessagesRefund{}, domain.ErrStarsInvalidAmount
-	}
-	return s.store.RefundPaidMessages(ctx, ownerUserID, payerUserID, int(s.now().Unix()))
-}
-
-// PaidMessagesRevenue возвращает непогашенную (не refund'нутую) сумму платежей
-// payer'а за сообщения в адрес peer'а (account.getPaidMessagesRevenue).
-func (s *Service) PaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error) {
-	if payerUserID <= 0 {
-		return 0, nil
-	}
-	return s.store.PaidMessagesRevenue(ctx, payerUserID, peer)
-}
-
-// RefundablePaidMessagesRevenue возвращает сумму, доступную к возврату
-// получателем платных сообщений (раунд 60): для приватных чатов — расчёт с
-// ограничением по балансу получателя и кратности целым сообщениям, для
-// monoforum — прежняя брутто-сумма.
-func (s *Service) RefundablePaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error) {
-	if payerUserID <= 0 || peer.ID <= 0 || peer.Type != domain.PeerTypeUser {
-		return s.PaidMessagesRevenue(ctx, payerUserID, peer)
-	}
-	return s.store.RefundablePaidMessagesRevenue(ctx, peer.ID, payerUserID)
 }
 
 // ListTransactions 按方向与顺序做 keyset 分页，首读时惰性授予。
@@ -238,11 +170,6 @@ func validPurchaseCommand(form domain.StarsPurchaseForm) bool {
 			g.BoostPeer.Type == domain.PeerTypeChannel && g.BoostPeer.ID > 0 && g.RandomID != 0 &&
 			g.UntilDate > 0 && g.Users > 0 && g.PerUserStars > 0 &&
 			int64(g.Users) <= form.Stars/g.PerUserStars && int64(g.Users)*g.PerUserStars == form.Stars
-	case domain.StarsPurchasePremiumGiveaway:
-		g := form.Giveaway
-		return form.RecipientUserID == 0 && form.SpendPurposePeer == (domain.Peer{}) && g != nil &&
-			g.BoostPeer.Type == domain.PeerTypeChannel && g.BoostPeer.ID > 0 && g.RandomID != 0 &&
-			g.UntilDate > 0 && g.Users > 0 && g.Months > 0
 	default:
 		return false
 	}

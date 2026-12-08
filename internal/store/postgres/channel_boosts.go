@@ -541,3 +541,78 @@ func parseBoostCursor(raw string) (boostCursor, error) {
 func formatBoostCursor(slot domain.PremiumBoostSlot) string {
 	return fmt.Sprintf("%d:%d:%d", slot.Date, slot.UserID, slot.Slot)
 }
+
+// ---- Prepaid giveaways (prepaidGiveaway / prepaidStarsGiveaway) ----
+
+// CreateChannelPrepaidGiveaway records one giveaway paid in advance for a
+// channel. Rows stay unconsumed until an admin launches them through
+// payments.launchPrepaidGiveaway; the id is the giveaway_id clients see in
+// stats.boostsStatus.prepaid_giveaways.
+func (s *ChannelStore) CreateChannelPrepaidGiveaway(ctx context.Context, giveaway domain.ChannelPrepaidGiveaway) (domain.ChannelPrepaidGiveaway, error) {
+	if s == nil || s.db == nil || !giveaway.Valid() {
+		return domain.ChannelPrepaidGiveaway{}, domain.ErrChannelInvalid
+	}
+	err := s.db.QueryRow(ctx, `INSERT INTO channel_prepaid_giveaways
+(channel_id,kind,months,stars,quantity,boosts,payer_user_id,date)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		giveaway.ChannelID, string(giveaway.Kind), giveaway.Months, giveaway.Stars,
+		giveaway.Quantity, giveaway.Boosts, giveaway.PayerUserID, giveaway.Date).Scan(&giveaway.ID)
+	if err != nil {
+		return domain.ChannelPrepaidGiveaway{}, err
+	}
+	return giveaway, nil
+}
+
+// OpenChannelPrepaidGiveaways lists unconsumed prepaid giveaways of one
+// channel, oldest first. Consumed rows are hidden permanently.
+func (s *ChannelStore) OpenChannelPrepaidGiveaways(ctx context.Context, channelID int64) ([]domain.ChannelPrepaidGiveaway, error) {
+	if s == nil || s.db == nil || channelID <= 0 {
+		return nil, domain.ErrChannelInvalid
+	}
+	rows, err := s.db.Query(ctx, `SELECT id,channel_id,kind,months,stars,quantity,boosts,payer_user_id,date,consumed
+FROM channel_prepaid_giveaways WHERE channel_id=$1 AND consumed=false ORDER BY date,id`, channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.ChannelPrepaidGiveaway, 0, 4)
+	for rows.Next() {
+		var g domain.ChannelPrepaidGiveaway
+		var kind string
+		if err := rows.Scan(&g.ID, &g.ChannelID, &kind, &g.Months, &g.Stars, &g.Quantity, &g.Boosts,
+			&g.PayerUserID, &g.Date, &g.Consumed); err != nil {
+			return nil, err
+		}
+		g.Kind = domain.ChannelPrepaidGiveawayKind(kind)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// ConsumeChannelPrepaidGiveaway marks one open prepaid giveaway of a channel
+// as launched. The optimistic UPDATE returns false when the id is unknown,
+// foreign to the channel, or already consumed (double-launch guard).
+func (s *ChannelStore) ConsumeChannelPrepaidGiveaway(ctx context.Context, giveawayID, channelID int64, launchedBy int64, date int, giveawayMsgID int) (domain.ChannelPrepaidGiveaway, bool, error) {
+	if s == nil || s.db == nil || giveawayID <= 0 || channelID <= 0 {
+		return domain.ChannelPrepaidGiveaway{}, false, domain.ErrChannelInvalid
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE channel_prepaid_giveaways
+SET consumed=true,launched_by=$2,launched_at=$3,giveaway_msg_id=$4
+WHERE id=$1 AND channel_id=$5 AND consumed=false`, giveawayID, launchedBy, date, giveawayMsgID, channelID)
+	if err != nil {
+		return domain.ChannelPrepaidGiveaway{}, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ChannelPrepaidGiveaway{}, false, nil
+	}
+	var g domain.ChannelPrepaidGiveaway
+	var kind string
+	err = s.db.QueryRow(ctx, `SELECT id,channel_id,kind,months,stars,quantity,boosts,payer_user_id,date,consumed
+FROM channel_prepaid_giveaways WHERE id=$1`, giveawayID).Scan(&g.ID, &g.ChannelID, &kind, &g.Months,
+		&g.Stars, &g.Quantity, &g.Boosts, &g.PayerUserID, &g.Date, &g.Consumed)
+	if err != nil {
+		return domain.ChannelPrepaidGiveaway{}, false, err
+	}
+	g.Kind = domain.ChannelPrepaidGiveawayKind(kind)
+	return g, true, nil
+}

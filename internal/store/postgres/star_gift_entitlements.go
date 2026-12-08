@@ -18,7 +18,7 @@ func (s *StarGiftLifecycleStore) PrepaidUpgradeTarget(ctx context.Context, owner
 		return domain.SavedStarGift{}, 0, domain.ErrStarGiftCollectibleUnavailable
 	}
 	row := s.db.QueryRow(ctx, `SELECT p.id,p.owner_peer_type,p.owner_peer_id,p.from_user_id,p.gift_id,p.catalog_revision_id,
-p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,COALESCE(p.paid_stars, 0),
+p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,
 p.lifecycle_status,p.transfer_stars,p.can_export_at,p.can_transfer_at,p.can_resell_at,p.drop_original_details_stars,p.can_craft_at,
 p.message,COALESCE(p.message_entities,'[]'::jsonb)::text,COALESCE(p.unique_gift_id,0),p.upgrade_msg_id,p.pinned_order,
 COALESCE((SELECT array_agg(i.collection_id ORDER BY c.sort_order,i.collection_id) FROM star_gift_collection_items i
@@ -111,26 +111,6 @@ func (s *StarGiftLifecycleStore) PrepayStarGiftUpgrade(ctx context.Context, req 
 		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET prepaid_upgrade_stars=$2,prepaid_upgrade_hash='' WHERE id=$1`, locked.ID, req.ChargeStars); err != nil {
 			return err
 		}
-		// Раунд 45: переписываем исходное сервисное сообщение о подарке (обе
-		// копии — владелец и отправитель) так, чтобы отображаемая цена
-		// ОСТАЛАСЬ исходной ценой подарка навсегда (требование раунда:
-		// «исходное сообщение закрепляет за собой навсегда его цену»).
-		// Клиентская формула строки цены — gift.stars + action.upgrade_stars
-		// (строка скрыта при gift.stars==0), поэтому на исходном сообщении
-		// upgrade_stars обнуляется: 100 + 0 = 100. Раунды 43/44 держали
-		// upgrade_stars=сумму предоплаты с upgrade_separate=true —
-		// официальные клиенты корректно показывали gift.stars, но клиент
-		// пользователя флаг upgrade_separate игнорирует и складывал
-		// 100 + 50 = 150. Бесплатность улучшения при этом не страдает:
-		// у агрегата сохранён entitlement prepaid_upgrade_stars>0, и форма
-		// payments.getPaymentForm(inputInvoiceStarGiftUpgrade) отдаёт
-		// нулевую цену (раунд 43), так что нажатие кнопки улучшения уводит
-		// в бесплатное подтверждение без списания звёзд. Конвертация
-		// блокируется (convert_stars=0), ваучер «оплатить улучшение чужого
-		// подарка» снимается (prepaid_upgrade_hash="").
-		if err := s.markStarGiftSourcePrepaidUpgradeTx(ctx, tx, req, locked); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `INSERT INTO star_gift_prepaid_upgrade_commands(payer_user_id,command_key,saved_gift_id,form_id,charge_stars,balance_after,created_at)
 VALUES($1,$2,$3,$4,$5,$6,$7)`, req.PayerUserID, req.CommandKey, locked.ID, req.FormID, req.ChargeStars, balance.Balance, req.Date); err != nil {
 			return err
@@ -142,27 +122,16 @@ VALUES($1,$2,$3,$4,$5,$6,$7)`, req.PayerUserID, req.CommandKey, locked.ID, req.F
 		sticker := gift.Sticker
 		// Полный снимок каталога обязателен: клиенты рисуют стоимость и бейдж
 		// «N из M» из этого payload, а без released_by блок неполон.
-		// Раунд 45 (цены сервисных сообщений при дарении улучшения): clientская
-		// формула строки цены — gift.stars + action.upgrade_stars, строка
-		// скрыта при gift.stars==0 (наблюдения пользователя: {50;50} → 100,
-		// {150;50} → 200, {0;150} → строки нет). Требование: второе сообщение
-		// несёт УВЕЛИЧЕННУЮ цену «подарок + улучшение» (100+50=150), значит
-		// gift.stars = цена подарка, action.upgrade_stars = цена улучшения —
-		// сумма 150 видна. Подпись «отправил улучшение стоимостью X» при
-		// prepaid_upgrade=true считается клиентом из upgrade_stars (дамп
-		// 183490: prepaid_upgrade=true, upgrade_separate=true,
-		// upgrade_stars=цена улучшения) — формат совпадает с официальным.
+		// Stars несёт цену улучшения: отдельная отправка улучшения — это
+		// сообщение об апгрейде, и цена в объекте должна равняться цене
+		// улучшения, а не цене самого подарка.
 		action := fillStarGiftSnapshot(&domain.MessageStarGiftAction{
 			// ConvertStars = 0: у предоплаченного улучшения конвертация
 			// запрещена, и на официальном сервере action такого сообщения
 			// не несёт convert_stars (дамп 183490: prepaid_upgrade=true,
 			// convert_stars отсутствует, can_upgrade=true).
-			GiftID: gift.ID, Stars: gift.Stars, ConvertStars: 0, Title: gift.Title, Sticker: &sticker,
-			FromUserID: req.PayerUserID, To: req.Owner, SavedID: locked.SavedID,
-			// Раунд 58: saved = фактическое состояние отображения подарка
-			// (не сбрасывается предоплатой улучшения) — клиент рисует кнопку
-			// противоположного действия по этому флагу.
-			Saved: !locked.Unsaved, CanUpgrade: true,
+			GiftID: gift.ID, Stars: req.ChargeStars, ConvertStars: 0, Title: gift.Title, Sticker: &sticker,
+			FromUserID: req.PayerUserID, To: req.Owner, SavedID: locked.SavedID, Saved: true, CanUpgrade: true,
 			PrepaidUpgrade: true, UpgradeSeparate: true, UpgradePriceStars: req.ChargeStars,
 			UpgradeStars: req.ChargeStars, GiftMsgID: locked.MsgID,
 		}, gift)
@@ -230,7 +199,7 @@ VALUES($1,$2,$3,$4,$5,$6,$7)`, req.PayerUserID, req.CommandKey, locked.ID, req.F
 
 func lockSavedStarGiftByPrepayHash(ctx context.Context, tx pgx.Tx, owner domain.Peer, hash string) (domain.SavedStarGift, error) {
 	row := tx.QueryRow(ctx, `SELECT p.id,p.owner_peer_type,p.owner_peer_id,p.from_user_id,p.gift_id,p.catalog_revision_id,
-p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,COALESCE(p.paid_stars, 0),
+p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,
 p.lifecycle_status,p.transfer_stars,p.can_export_at,p.can_transfer_at,p.can_resell_at,p.drop_original_details_stars,p.can_craft_at,
 p.message,COALESCE(p.message_entities,'[]'::jsonb)::text,COALESCE(p.unique_gift_id,0),p.upgrade_msg_id,p.pinned_order,
 COALESCE((SELECT array_agg(i.collection_id ORDER BY c.sort_order,i.collection_id) FROM star_gift_collection_items i
@@ -338,7 +307,7 @@ func savedStarGiftByID(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, savedID int64) (domain.SavedStarGift, bool, error) {
 	row := db.QueryRow(ctx, `SELECT p.id,p.owner_peer_type,p.owner_peer_id,p.from_user_id,p.gift_id,p.catalog_revision_id,
-p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,COALESCE(p.paid_stars, 0),
+p.msg_id,p.saved_id,p.gift_date,p.name_hidden,p.unsaved,p.converted,p.convert_stars,p.prepaid_upgrade_stars,p.prepaid_upgrade_hash,p.gift_num,
 p.lifecycle_status,p.transfer_stars,p.can_export_at,p.can_transfer_at,p.can_resell_at,p.drop_original_details_stars,p.can_craft_at,
 p.message,COALESCE(p.message_entities,'[]'::jsonb)::text,COALESCE(p.unique_gift_id,0),p.upgrade_msg_id,p.pinned_order,
 COALESCE((SELECT array_agg(i.collection_id ORDER BY c.sort_order,i.collection_id) FROM star_gift_collection_items i

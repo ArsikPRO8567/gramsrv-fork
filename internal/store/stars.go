@@ -28,19 +28,6 @@ type StarsStore interface {
 	ListTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.StarsTransaction, error)
 	// ListTransactions 按方向与顺序做 keyset 分页，返回一页流水 + 当前余额。
 	ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
-	// RefundPaidMessages возвращает плательщику звёзды за ещё не возвращённые
-	// платные сообщения (раунд 60): сумма ограничена нетто-остатком платежей и
-	// текущим балансом получателя и кратна целым сообщениям; исходные проводки
-	// НЕ изменяются — возврат создаёт новые парные записи (refunded=true) у
-	// обеих сторон.
-	RefundPaidMessages(ctx context.Context, ownerUserID, payerUserID int64, date int) (domain.PaidMessagesRefund, error)
-	// PaidMessagesRevenue возвращает сумму непогашенных (не refund'нутых) платежей
-	// payer'а за сообщения в адрес peer'а (user или канал-родитель monoforum).
-	PaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error)
-	// RefundablePaidMessagesRevenue возвращает сумму, доступную к возврату
-	// получателем платных сообщений (account.getPaidMessagesRevenue, раунд 60):
-	// тот же расчёт, что и в RefundPaidMessages, но без записи.
-	RefundablePaidMessagesRevenue(ctx context.Context, ownerUserID, payerUserID int64) (int64, error)
 }
 
 // StarsPurchaseStore owns fiat self-topup, friend-gift and giveaway-launch

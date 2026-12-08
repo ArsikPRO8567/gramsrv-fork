@@ -1,1 +1,1 @@
-DROP TABLE public.channel_prepaid_giveaways;
+DROP TABLE IF EXISTS public.channel_prepaid_giveaways;

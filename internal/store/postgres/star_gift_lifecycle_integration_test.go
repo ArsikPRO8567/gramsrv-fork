@@ -673,13 +673,9 @@ owner_address='', gift_address='', craft_chance_permille=$3 WHERE id=$1`, transf
 	craftedInputAction := starGiftUniqueActionFromEdit(craftedInputEdit)
 	burnedInputEdit := craftedSourceEditForUserAndGift(crafted, owner.ID, secondUpgrade.Unique.ID)
 	burnedInputAction := starGiftUniqueActionFromEdit(burnedInputEdit)
-	// Раунд 46: saved на сервисных сообщениях больше не следует за
-	// «отображается в профиле» — подпись блока стабильна независимо от
-	// статуса отображения, поэтому оба входных сообщения уходят с
-	// saved=false (и отображённый, и скрытый из профиля источник).
 	if craftedInputAction == nil || !craftedInputAction.Gift.Crafted || craftedInputAction.Gift.Burned ||
 		craftedInputAction.Gift.CraftChancePermille != 0 || craftedInputAction.Gift.OfferMinStars != 0 ||
-		craftedInputAction.Saved || craftedInputAction.CanCraftAt != 0 {
+		!craftedInputAction.Saved || craftedInputAction.CanCraftAt != 0 {
 		t.Fatalf("crafted input message projection = %+v", craftedInputAction)
 	}
 	if burnedInputAction == nil || !burnedInputAction.Gift.Burned || burnedInputAction.Gift.CraftChancePermille != 0 ||

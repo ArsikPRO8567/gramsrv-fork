@@ -83,18 +83,7 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 		if m.Dice == nil {
 			return &tg.MessageMediaEmpty{}
 		}
-		// Раунд 55: Emoji Stake — ставка несёт game_outcome
-		// (messages.emojiGameOutcome#da2ad647: seed, stake_ton_amount,
-		// ton_amount) на flags.0; обычные кубики флаг не выставляют.
-		out := &tg.MessageMediaDice{Value: m.Dice.Value, Emoticon: m.Dice.Emoticon}
-		if m.Dice.StakeNanoton > 0 || len(m.Dice.ServerSeed) > 0 {
-			out.SetGameOutcome(tg.MessagesEmojiGameOutcome{
-				Seed:           m.Dice.ServerSeed,
-				StakeTonAmount: m.Dice.StakeNanoton,
-				TonAmount:      m.Dice.PayoutNanoton,
-			})
-		}
-		return out
+		return &tg.MessageMediaDice{Value: m.Dice.Value, Emoticon: m.Dice.Emoticon}
 	case domain.MessageMediaKindPoll:
 		if m.Poll == nil {
 			return &tg.MessageMediaEmpty{}
@@ -163,9 +152,11 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 		if m.Giveaway.PrizeDescription != "" {
 			out.SetPrizeDescription(m.Giveaway.PrizeDescription)
 		}
-		// Раунд 56: months — розыгрыш Premium (звёздный розыгрыш оставляет 0).
+		// Предоплаченный Premium-розыгрыш (prepaidGiveaway launch) несёт месяцы
+		// подписки; Stars-розыгрыши оставляют months пустым и зовут SetStars.
 		if m.Giveaway.Months > 0 {
 			out.SetMonths(m.Giveaway.Months)
+			return out
 		}
 		out.SetStars(m.Giveaway.Stars)
 		return out

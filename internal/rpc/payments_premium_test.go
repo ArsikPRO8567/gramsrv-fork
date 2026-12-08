@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	appaccount "telesrv/internal/app/account"
-	appchannels "telesrv/internal/app/channels"
 	appusers "telesrv/internal/app/users"
 	"telesrv/internal/domain"
 	"telesrv/internal/store/memory"
@@ -60,6 +58,18 @@ func (f *fakePremiumRPCService) SweepExpired(context.Context, int, int) ([]domai
 func (f *fakePremiumRPCService) Grant(context.Context, domain.PremiumAdminGrantRequest) (domain.PremiumEntitlement, domain.User, error) {
 	return domain.PremiumEntitlement{}, domain.User{}, nil
 }
+func (f *fakePremiumRPCService) CreateGiftCode(context.Context, domain.PremiumGiftCodeCreateRequest) (domain.PremiumGiftCode, error) {
+	return domain.PremiumGiftCode{}, domain.ErrPremiumFormInvalid
+}
+
+func (f *fakePremiumRPCService) GiftCode(context.Context, string) (domain.PremiumGiftCode, bool, error) {
+	return domain.PremiumGiftCode{}, false, nil
+}
+
+func (f *fakePremiumRPCService) RedeemGiftCode(context.Context, domain.PremiumGiftCodeRedeemRequest) (domain.PremiumEntitlement, domain.User, error) {
+	return domain.PremiumEntitlement{}, domain.User{}, domain.ErrPremiumGiftCodeInvalid
+}
+
 func (f *fakePremiumRPCService) Revoke(context.Context, domain.PremiumAdminRevokeRequest) (domain.User, error) {
 	return domain.User{}, nil
 }
@@ -281,12 +291,6 @@ func TestPremiumGiftInvoiceRejectsSelfBotAndBadEntityBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := domain.PremiumBotUser()
-	bot, err := users.Create(context.Background(), domain.User{
-		AccessHash: 8104, Phone: "15550008104", FirstName: "RegularBot", Bot: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	for name, invoice := range map[string]*tg.InputInvoicePremiumGiftStars{
 		"self": {
@@ -301,35 +305,16 @@ func TestPremiumGiftInvoiceRejectsSelfBotAndBadEntityBounds(t *testing.T) {
 			UserID: &tg.InputUser{UserID: deleted.ID, AccessHash: deleted.AccessHash},
 			Months: 3,
 		},
+		"system bot": {
+			UserID: &tg.InputUser{UserID: system.ID, AccessHash: system.AccessHash},
+			Months: 3,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := r.onPaymentsGetPaymentForm(ctx, &tg.PaymentsGetPaymentFormRequest{Invoice: invoice}); err == nil {
 				t.Fatal("invalid Premium gift invoice was accepted")
 			}
 		})
-	}
-
-	// Раунд 59: подписка за звёзды боту/служебному аккаунту проходит выпуск
-	// формы (paymentFormStars) — эталонный лог тестового сервера. Отказ
-	// переезжает на sendStarsForm: 406 PRECHECKOUT_FAILED (см.
-	// TestPremiumStarsGiftToBotFormOpensThenPrecheckoutFailed).
-	for _, invoice := range []*tg.InputInvoicePremiumGiftStars{
-		{
-			UserID: &tg.InputUser{UserID: system.ID, AccessHash: system.AccessHash},
-			Months: 3,
-		},
-		{
-			UserID: &tg.InputUser{UserID: bot.ID, AccessHash: bot.AccessHash},
-			Months: 3,
-		},
-	} {
-		form, err := r.onPaymentsGetPaymentForm(ctx, &tg.PaymentsGetPaymentFormRequest{Invoice: invoice})
-		if err != nil {
-			t.Fatalf("bot gift payment form: %v", err)
-		}
-		if _, ok := form.(*tg.PaymentsPaymentFormStars); !ok {
-			t.Fatalf("bot gift payment form = %T, want PaymentsPaymentFormStars", form)
-		}
 	}
 
 	badEntity := &tg.InputInvoicePremiumGiftStars{
@@ -342,95 +327,6 @@ func TestPremiumGiftInvoiceRejectsSelfBotAndBadEntityBounds(t *testing.T) {
 	})
 	if _, err := r.onPaymentsGetPaymentForm(ctx, &tg.PaymentsGetPaymentFormRequest{Invoice: badEntity}); err == nil {
 		t.Fatal("out-of-bounds UTF-16 gift entity was accepted")
-	}
-}
-
-// Раунд 59: эталонный сценарий покупки Premium за звёзды боту (лог тестового
-// сервера 07_12_2026_07_14): форма открывается (paymentFormStars), а отказ
-// приходит на sendStarsForm кодом 406 PRECHECKOUT_FAILED — по нему клиент
-// показывает встроенный алерт «Операция прервана»; параллельно покупателю
-// доставляется updateServiceNotification.
-func TestPremiumStarsGiftToBotFormOpensThenPrecheckoutFailed(t *testing.T) {
-	r, _, users, buyer, _ := premiumRPCTestRouter(t)
-	ctx := WithUserID(context.Background(), buyer.ID)
-	bot, err := users.Create(context.Background(), domain.User{
-		AccessHash: 8105, Phone: "15550008105", FirstName: "Bot", Bot: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	invoice := &tg.InputInvoicePremiumGiftStars{
-		UserID: &tg.InputUser{UserID: bot.ID, AccessHash: bot.AccessHash},
-		Months: 3,
-	}
-	form, err := r.onPaymentsGetPaymentForm(ctx, &tg.PaymentsGetPaymentFormRequest{Invoice: invoice})
-	if err != nil {
-		t.Fatalf("form for bot gift: %v", err)
-	}
-	starsForm, ok := form.(*tg.PaymentsPaymentFormStars)
-	if !ok {
-		t.Fatalf("form = %T, want PaymentsPaymentFormStars", form)
-	}
-	_, err = r.sendPremiumStarsForm(ctx, buyer.ID, starsForm.FormID, invoice)
-	if !tgerr.Is(err, "PRECHECKOUT_FAILED") {
-		t.Fatalf("send err = %v, want 406 PRECHECKOUT_FAILED", err)
-	}
-	if code := tgerrCode(err); code != 406 {
-		t.Fatalf("error code = %d, want 406", code)
-	}
-}
-
-func tgerrCode(err error) int {
-	var tgErr *tgerr.Error
-	if errors.As(err, &tgErr) {
-		return tgErr.Code
-	}
-	return 0
-}
-
-// Раунд 59: в контексте розыгрыша (boost_peer задан) варианты подписки для
-// розыгрыша содержат только фиатные опции — клиент больше не показывает
-// «лишние транзакции в XTR» в выборе подписки для розыгрыша.
-func TestPremiumGiftOptionsGiveawayContextExcludesXTR(t *testing.T) {
-	r, _, _, buyer, _ := premiumRPCTestRouter(t)
-	// Розыгрыш привязывается к каналу: boost_peer обязан быть каналом.
-	ctx := WithUserID(context.Background(), buyer.ID)
-	channels := memory.NewChannelStore()
-	created, err := channels.CreateChannel(context.Background(), domain.CreateChannelRequest{
-		CreatorUserID: buyer.ID, Title: "Giveaway Channel", Megagroup: true, Date: 1_800_000_000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.deps.Channels = appchannels.NewService(channels)
-	channel := created.Channel
-
-	boostPeer := &tg.InputPeerChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
-	req := &tg.PaymentsGetPremiumGiftCodeOptionsRequest{}
-	req.SetBoostPeer(boostPeer)
-	options, err := r.onPaymentsGetPremiumGiftCodeOptions(ctx, req)
-	if err != nil {
-		t.Fatalf("giveaway options: %v", err)
-	}
-	if len(options) == 0 {
-		t.Fatal("no giveaway options")
-	}
-	for _, option := range options {
-		if option.Currency == "XTR" {
-			t.Fatalf("giveaway context returned XTR option: %+v", option)
-		}
-	}
-
-	plain, err := r.onPaymentsGetPremiumGiftCodeOptions(ctx, &tg.PaymentsGetPremiumGiftCodeOptionsRequest{})
-	if err != nil {
-		t.Fatalf("plain options: %v", err)
-	}
-	hasXTR := false
-	for _, option := range plain {
-		hasXTR = hasXTR || option.Currency == "XTR"
-	}
-	if !hasXTR {
-		t.Fatal("plain gift options lost XTR variant")
 	}
 }
 

@@ -85,15 +85,6 @@ type Config struct {
         RtmpIngestURL string
         // PublicBaseURL 是所有客户端可见 telesrv 链接的公开根 URL。
         PublicBaseURL string
-        // PaymentTokenizeURL — публичный HTTPS-корень для клиентской токенизации
-        // карт (раунд 59). Клиент Telegram Android при native_provider=
-        // "smartglocal" шлёт реквизиты на native_params.tokenize_url; URL обязан
-        // оканчиваться на ".smart-glocal.com/cds/v1/tokenize/card" (проверка в
-        // PaymentFormActivity) — сервер раздаёт путь
-        // /x.smart-glocal.com/cds/v1/tokenize/card на публичном Web-слушателе.
-        // Пусто → используется PublicBaseURL. Переопределяется переменной
-        // TELESRV_PAYMENT_TOKENIZE_URL, если публичный корень недоступен с телефона.
-        PaymentTokenizeURL string
         // UpdatePublicURL is advertised as help.getConfig.autoupdate_url_prefix.
         // Empty keeps the native desktop updater disabled.
         UpdatePublicURL string
@@ -166,16 +157,6 @@ type Router struct {
         // 故可无 TTL 缓存。userIsBot 在 PFS 连接上被 announceSessionOnline 每 RPC 调用，不缓存则每次一发
         // Users.ByID 重投影——开群洪峰 ~50 并发时退化成 ~300ms herd（既拖尾延迟也飙 PG CPU）。零值即可用。
         botStatus sync.Map // userID(int64) -> bool
-        // botOwnerView (раунд 49, анти-мерцание): короткий TTL-кэш профилей
-        // ботов для оверлея владельца (applyBotOwnerViewToUsers). Он работает и на
-        // границе ответов, и на границе доставки пушей; без кэша фан-аут с
-        // упоминавшим ботом платил бы BotInfos-батч на каждого получателя.
-        // Хранит found=тоже (отсутствие профиля — это детерминированное
-        // bot_can_edit=false, см. OwnsBot). Ошибки чтения кэш не прогревают.
-        botOwnerViewMu          sync.Mutex
-        botOwnerViewCache       map[int64]botOwnerViewEntry
-        usernameNoCollectibleMu sync.Mutex
-        usernameNoCollectible   map[domain.Peer]int64
         // lastSeenPersist 记录每个 user 最近一次 last_seen 落库时刻（unix），用于写去抖：
         // updateStatus 高频续期时数秒内只落一次 DB。
         lastSeenPersist sync.Map // userID(int64) -> int64(unix)
@@ -202,10 +183,6 @@ type Router struct {
         // selfPhotoEchoPushDelay 是头像变更后向当前 session 回显 updateUser 的延迟
         // （见 photos.go pushSelfPhotoUpdateToCurrentSession）；<=0 时同步推送（测试用）。
         selfPhotoEchoPushDelay time.Duration
-        // tmpPasswords 存放 account.getTmpPassword 签发的临时密码令牌（Layer 232+ 的
-        // payments.getStarGiftWithdrawalUrl 用它替代 SRP 证明）。键是 32 字节随机串，
-        // 值带属主与过期时间；零值 sync.Map 即可用，无需构造器初始化。
-        tmpPasswords sync.Map // string(token) -> tmpPasswordEntry
 }
 
 type clientInfoSessionKey struct {
@@ -311,7 +288,8 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
         r.registerPhone(d)
         r.registerEncrypted(d)
         r.registerPayments(d)
-        r.registerPaymentsPrepaid(d)
+        r.registerPremiumGiftCodes(d)
+        r.registerPrepaidGiveaways(d)
         r.registerStats(d)
         r.registerPremium(d)
         r.registerAiCompose(d)
@@ -778,12 +756,6 @@ func (r *Router) dispatch(ctx context.Context, b *bin.Buffer, depth int, meta *r
                 if err == nil && exact != nil {
                         if canonical, ok := exact.CanonicalValue().(bin.Encoder); ok {
                                 enc = canonical
-                                // Раунд 48 (анти-мерцание): оверлеи применяются к ТОЙ копии,
-                                // которая будет закодирована (canonical), после обработчика —
-                                // единая точка для username/verification/bot_can_edit.
-                                r.applyResponsePeerOverlays(ctx, canonical)
-                        } else {
-                                r.applyResponsePeerOverlays(ctx, exact)
                         }
                 }
                 dur := time.Since(start)
@@ -803,54 +775,6 @@ func (r *Router) dispatch(ctx context.Context, b *bin.Buffer, depth int, meta *r
                         r.log.Debug("RPC inner handled", fields...)
                 }
                 return enc, err
-        }
-}
-
-// botOwnerViewTTL — окно актуальности профиля бота в кэше оверлея
-// владельца. Смена владельца/профиля экстременно редки и сопровождается
-// инвалидацией проекций, поэтому окно устаревания не наблюдаемо в UX.
-const botOwnerViewTTL = 5 * time.Second
-
-// botOwnerViewLimit — ёмкость кэша; переполнение — полный сброс.
-const botOwnerViewLimit = 8192
-
-type botOwnerViewEntry struct {
-        profile domain.BotProfile
-        found   bool
-        until   int64
-}
-
-// botOwnerViewLookup возвращает свежий вердикт из кэша (ok=false — мисс).
-func (r *Router) botOwnerViewLookup(botUserID int64) (domain.BotProfile, bool, bool) {
-        freshUntil := int64(r.clock.Now().Add(botOwnerViewTTL).Unix())
-        r.botOwnerViewMu.Lock()
-        defer r.botOwnerViewMu.Unlock()
-        entry, ok := r.botOwnerViewCache[botUserID]
-        if !ok || entry.until < freshUntil {
-                return domain.BotProfile{}, false, false
-        }
-        return entry.profile, entry.found, true
-}
-
-// botOwnerViewPrime запоминает вердикты прочитанного батча профилей.
-func (r *Router) botOwnerViewPrime(profiles map[int64]domain.BotProfile, misses []int64) {
-        if len(profiles)+len(misses) == 0 {
-                return
-        }
-        until := int64(r.clock.Now().Add(botOwnerViewTTL).Unix())
-        r.botOwnerViewMu.Lock()
-        defer r.botOwnerViewMu.Unlock()
-        if r.botOwnerViewCache == nil {
-                r.botOwnerViewCache = make(map[int64]botOwnerViewEntry, len(profiles)+len(misses))
-        }
-        if len(r.botOwnerViewCache)+len(profiles)+len(misses) > botOwnerViewLimit {
-                r.botOwnerViewCache = make(map[int64]botOwnerViewEntry, len(profiles)+len(misses))
-        }
-        for id, profile := range profiles {
-                r.botOwnerViewCache[id] = botOwnerViewEntry{profile: profile, found: true, until: until}
-        }
-        for _, id := range misses {
-                r.botOwnerViewCache[id] = botOwnerViewEntry{found: false, until: until}
         }
 }
 

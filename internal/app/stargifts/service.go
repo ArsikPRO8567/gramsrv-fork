@@ -192,7 +192,7 @@ func (s *Service) CreateCatalogRevision(ctx context.Context, write domain.StarGi
 	}
 	write.Title = branding.UserVisibleText(strings.TrimSpace(write.Title), "")
 	if write.Stars <= 0 || write.ConvertStars < 0 || write.ConvertStars > write.Stars ||
-		!validStarGiftAnimationDimensions(write.Animation) || len(write.Animation.TGS) == 0 ||
+		write.Animation.Width != 512 || write.Animation.Height != 512 || len(write.Animation.TGS) == 0 ||
 		len([]rune(write.Title)) > domain.MaxStarGiftTitleRunes {
 		return domain.StarGiftCatalogEntry{}, domain.ErrStarGiftInvalid
 	}
@@ -224,36 +224,19 @@ func (s *Service) materializeCatalogWrite(ctx context.Context, write *domain.Sta
 	if _, err := rand.Read(fileReference); err != nil {
 		return fmt.Errorf("generate star gift file reference: %w", err)
 	}
-	// Раунд 42: MIME/имя файла/атрибуты зависят от формата. Медиа-ревизии
-	// (.webp/.webm/.png) отдаются клиентам как есть — официальный клиент
-	// рендерит sticker-документ по его mime (image/webp, video/webm,
-	// image/png); store-гейт CreateCatalogRevision сверяет mime документа с
-	// mime формата, поэтому каноничный tgsticker на медиа-ревизии давал
-	// «stargift: invalid gift id» уже после успешной проверки файла.
-	mimeType := write.Animation.SourceFormat.MimeType()
-	fileName := write.Animation.SourceFormat.FileName()
-	attributes := []domain.DocumentAttribute{
-		{Kind: domain.DocAttrImageSize, W: write.Animation.Width, H: write.Animation.Height},
-		{Kind: domain.DocAttrSticker, Alt: "🎁"},
-		{Kind: domain.DocAttrFilename, FileName: fileName},
-	}
-	if write.Animation.SourceFormat == domain.StarGiftAnimationWEBM && write.Animation.OutPoint > 0 {
-		// video/webm-стикеры несут атрибут Video с размерами и длительностью
-		// (секунды), как у видео-стикеров, загружаемых клиентами.
-		attributes = append(attributes, domain.DocumentAttribute{
-			Kind: domain.DocAttrVideo, W: write.Animation.Width, H: write.Animation.Height,
-			Duration: write.Animation.OutPoint,
-		})
-	}
 	write.Document = domain.Document{
 		ID:            documentID,
 		AccessHash:    accessHash,
 		FileReference: fileReference,
 		Date:          int(time.Now().Unix()),
-		MimeType:      mimeType,
+		MimeType:      "application/x-tgsticker",
 		Size:          int64(len(write.Animation.TGS)),
 		DCID:          s.dc,
-		Attributes:    attributes,
+		Attributes: []domain.DocumentAttribute{
+			{Kind: domain.DocAttrImageSize, W: 512, H: 512},
+			{Kind: domain.DocAttrSticker, Alt: "🎁"},
+			{Kind: domain.DocAttrFilename, FileName: "gift.tgs"},
+		},
 	}
 	write.Blob = domain.FileBlob{
 		LocationKey: fmt.Sprintf("doc:%d", documentID),
@@ -261,43 +244,9 @@ func (s *Service) materializeCatalogWrite(ctx context.Context, write *domain.Sta
 		ObjectKey:   objectKey,
 		Size:        int64(len(write.Animation.TGS)),
 		SHA256:      append([]byte(nil), write.Animation.SHA256...),
-		MimeType:    mimeType,
+		MimeType:    "application/x-tgsticker",
 	}
 	return nil
-}
-
-// materializeAnimationAsset materializes one verified animation into a blob +
-// sticker document pair (per-format MIME/filename/attributes). Shared by the
-// catalog import (CreateCatalogRevision) and the settings editor
-// (UpdateCatalogSettings, раунд 34: замена анимации в окне редактирования).
-// Без материализации store-гейт newAnimation (Document/Blob != nil) никогда
-// не срабатывал и загруженный файл молча отбрасывался — «Изменение анимации
-// не работает, хоть файлы и проходят проверку».
-func (s *Service) materializeAnimationAsset(ctx context.Context, animation domain.StarGiftAnimation) (domain.Document, domain.FileBlob, error) {
-	if animation.SourceFormat.IsLottieFamily() {
-		if animation.Width != 512 || animation.Height != 512 || len(animation.TGS) == 0 {
-			return domain.Document{}, domain.FileBlob{}, domain.ErrStarGiftInvalid
-		}
-	} else if animation.Width <= 0 || animation.Height <= 0 ||
-		animation.Width > 512 || animation.Height > 512 || len(animation.TGS) == 0 {
-		return domain.Document{}, domain.FileBlob{}, domain.ErrStarGiftInvalid
-	}
-	write := domain.StarGiftCatalogWrite{Animation: animation}
-	if err := s.materializeCatalogWrite(ctx, &write); err != nil {
-		return domain.Document{}, domain.FileBlob{}, err
-	}
-	return write.Document, write.Blob, nil
-}
-
-// validStarGiftAnimationDimensions — габариты ревизии каталога: Lottie/TGS
-// обязаны быть ровно 512×512 (shape-check нормализации), медиа-форматы — в
-// пределах стикер-лимита 512×512 (не обязательно квадратные).
-func validStarGiftAnimationDimensions(animation domain.StarGiftAnimation) bool {
-	if animation.SourceFormat.IsLottieFamily() {
-		return animation.Width == 512 && animation.Height == 512
-	}
-	return animation.Width > 0 && animation.Height > 0 &&
-		animation.Width <= 512 && animation.Height <= 512
 }
 
 // CreateCatalogBundle materializes every verified asset before publishing both active
@@ -310,7 +259,7 @@ func (s *Service) CreateCatalogBundle(ctx context.Context, write domain.StarGift
 	write.Catalog.Title = branding.UserVisibleText(strings.TrimSpace(write.Catalog.Title), "")
 	write.Catalog.AuctionSlug = branding.UserVisibleText(strings.TrimSpace(write.Catalog.AuctionSlug), "")
 	if write.Catalog.Stars <= 0 || write.Catalog.ConvertStars < 0 || write.Catalog.ConvertStars > write.Catalog.Stars ||
-		!validStarGiftAnimationDimensions(write.Catalog.Animation) || len(write.Catalog.Animation.TGS) == 0 ||
+		write.Catalog.Animation.Width != 512 || write.Catalog.Animation.Height != 512 || len(write.Catalog.Animation.TGS) == 0 ||
 		len([]rune(write.Catalog.Title)) > domain.MaxStarGiftTitleRunes {
 		return domain.StarGiftCatalogBundleResult{}, domain.ErrStarGiftInvalid
 	}
@@ -540,116 +489,6 @@ func (s *Service) CollectibleAvailability(ctx context.Context, giftIDs []int64) 
 		return map[int64]domain.StarGiftCollectibleAvailability{}, nil
 	}
 	return s.store.CollectibleAvailability(ctx, giftIDs)
-}
-
-// ActiveCollectibleRevision (раунд 37) возвращает активную ревизию подарка
-// с полными метаданными строк атрибутов — источник правки опубликованной
-// ревизии «на месте» (SyncActiveCollectibleRevision) в админке.
-func (s *Service) ActiveCollectibleRevision(ctx context.Context, giftID int64) (domain.StarGiftCollectibleRevision, bool, error) {
-	if s == nil || s.store == nil || giftID <= 0 {
-		return domain.StarGiftCollectibleRevision{}, false, nil
-	}
-	return s.store.ActiveCollectibleRevision(ctx, giftID)
-}
-
-// CollectibleRevision (раунд 37) возвращает ревизию коллекции по id —
-// источник правки «на месте» и просмотр произвольной ревизии в админке.
-func (s *Service) CollectibleRevision(ctx context.Context, revisionID int64) (domain.StarGiftCollectibleRevision, error) {
-	if s == nil || s.store == nil || revisionID <= 0 {
-		return domain.StarGiftCollectibleRevision{}, domain.ErrStarGiftNotFound
-	}
-	return s.store.CollectibleRevision(ctx, revisionID)
-}
-
-// CollectibleRevisionSummaries (раунд 34/36) перечисляет ревизии коллекции
-// в лёгкой проекции для выбора источника копирования атрибутов: непустой
-// slug — по slug_prefix И gift_id; пустые выборки — последние ревизии всех
-// коллекций (scope "all").
-func (s *Service) CollectibleRevisionSummaries(ctx context.Context, giftID int64, slug string) ([]domain.StarGiftCollectibleRevisionSummary, string, error) {
-	if s == nil || s.store == nil {
-		return nil, "", nil
-	}
-	return s.store.CollectibleRevisionSummaries(ctx, giftID, slug)
-}
-
-// UpdateCatalogSettings публикует новую ревизию каталога без обязательной
-// загрузки новой анимации: документ и блоб копируются из активной ревизии.
-func (s *Service) UpdateCatalogSettings(ctx context.Context, write domain.StarGiftCatalogSettingsWrite) (domain.StarGiftCatalogEntry, error) {
-	if s == nil || s.store == nil {
-		return domain.StarGiftCatalogEntry{}, domain.ErrStarGiftNotFound
-	}
-	// Раунд 42: загруженная в окне редактирования анимация обязана
-	// материализоваться в документ+blob — иначе store-гейт newAnimation
-	// (Document/Blob != nil) не срабатывал и файл молча отбрасывался.
-	if write.Animation != nil && (write.Document == nil || write.Blob == nil) {
-		document, blob, err := s.materializeAnimationAsset(ctx, *write.Animation)
-		if err != nil {
-			return domain.StarGiftCatalogEntry{}, err
-		}
-		write.Document, write.Blob = &document, &blob
-	}
-	entry, err := s.store.UpdateCatalogSettings(ctx, write)
-	if err == nil {
-		s.InvalidateStarGiftCatalog()
-	}
-	return entry, err
-}
-
-// SetStarGiftAuctionSettings (раунд 34/36) применяет административные правки
-// рабочего состояния аукциона (длительности раундов, минимум, даты,
-// количество раундов, остаток подарков, последний номер) с пересчётом
-// границ; агрегат живёт в lifecycle-хранилище.
-func (s *Service) SetStarGiftAuctionSettings(ctx context.Context, write domain.StarGiftAuctionRuntimeWrite) (domain.StarGiftAuction, error) {
-	if s == nil || s.lifecycle == nil {
-		return domain.StarGiftAuction{}, domain.ErrStarGiftAuctionUnavailable
-	}
-	return s.lifecycle.SetStarGiftAuctionSettings(ctx, write)
-}
-
-// SetCollectibleSupplyTotal (раунд 34) правит лимит возможных улучшенных
-// подарков опубликованной ревизии коллекции: supply каталога может быть
-// увеличен админом, лимит ревизии поднимается следом (только повышение).
-func (s *Service) SetCollectibleSupplyTotal(ctx context.Context, write domain.StarGiftCollectibleSupplyWrite) (domain.StarGiftCollectibleRevision, error) {
-	if s == nil || s.store == nil {
-		return domain.StarGiftCollectibleRevision{}, domain.ErrStarGiftCollectibleInvalid
-	}
-	revision, err := s.store.SetCollectibleSupplyTotal(ctx, write)
-	if err == nil {
-		s.InvalidateStarGiftCatalog()
-	}
-	return revision, err
-}
-
-// AnimationMedia (раунд 37) — payload анимации активной ревизии вместе с
-// mime: Lottie/TGS отдают нормализованный JSON (превью админки), медиа-
-// форматы (.webp/.webm/.png) — исходные байты файла: из payload
-// (memory-адаптер) или из контентно-адресного блоб-бэкенда по objectKey.
-func (s *Service) AnimationMedia(ctx context.Context, giftID int64) (payload []byte, mime string, found bool, err error) {
-	if s == nil || s.store == nil || giftID <= 0 {
-		return nil, "", false, nil
-	}
-	raw, format, objectKey, ok, err := s.store.AnimationPayload(ctx, giftID)
-	if err != nil || !ok {
-		return nil, "", false, err
-	}
-	if format.IsLottieFamily() {
-		// Превью админки: JSON, как и до раунда 37 (giftAnimation парсит его).
-		return raw, "application/json; charset=utf-8", true, nil
-	}
-	if len(raw) > 0 {
-		return raw, format.MimeType(), true, nil
-	}
-	if objectKey == "" {
-		return nil, "", false, fmt.Errorf("star gift animation blob is missing")
-	}
-	if s.blobs == nil {
-		return nil, "", false, fmt.Errorf("star gift blob backend is not configured")
-	}
-	data, err := s.blobs.Get(ctx, objectKey)
-	if err != nil {
-		return nil, "", false, fmt.Errorf("load star gift animation media: %w", err)
-	}
-	return data, format.MimeType(), true, nil
 }
 
 func (s *Service) CollectibleAnimationJSON(ctx context.Context, giftID int64, kind domain.StarGiftCollectibleAttributeKind, attributeID int64) ([]byte, bool, error) {
@@ -941,24 +780,6 @@ func (s *Service) DropOriginalDetails(ctx context.Context, req domain.StarGiftDr
 	return s.lifecycle.DropStarGiftOriginalDetails(ctx, req)
 }
 
-// DeleteAggregate permanently deletes one received regular gift through the
-// lifecycle coordinator (payments.deleteStarGift, layer 233). Isolated memory
-// adapters without the lifecycle coordinator fall back to the split MarkDeleted
-// primitive.
-func (s *Service) DeleteAggregate(ctx context.Context, req domain.StarGiftDeleteRequest) (domain.StarGiftDeleteResult, error) {
-	if s == nil || s.store == nil {
-		return domain.StarGiftDeleteResult{}, domain.ErrStarGiftUnavailable
-	}
-	if s.lifecycle == nil {
-		deleted, err := s.store.MarkDeleted(ctx, req.Ref)
-		if err != nil {
-			return domain.StarGiftDeleteResult{}, err
-		}
-		return domain.StarGiftDeleteResult{Saved: deleted}, nil
-	}
-	return s.lifecycle.DeleteStarGift(ctx, req)
-}
-
 func (s *Service) SetNotifications(ctx context.Context, userID, channelID int64, enabled bool) error {
 	if s == nil || s.lifecycle == nil {
 		return domain.ErrStarGiftUnavailable
@@ -1039,64 +860,6 @@ func (s *Service) TonBalance(ctx context.Context, userID int64) (int64, error) {
 	return s.lifecycle.TonBalance(ctx, userID)
 }
 
-// AdminCreditTon (раунд 54; раунд 55 возвращает публичный transaction_id
-// записанной строки — сервисное сообщение привязывается к транзакции).
-func (s *Service) AdminCreditTon(ctx context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, "", domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminCreditTon(ctx, userID, amount, reason, peer, date, title, desc)
-}
-
-// AdminDebitTon (раунд 55) — списание TON с пользовательского леджера от имени
-// 777000 (команды служебных аккаунтов: средства со счёта отправителя).
-func (s *Service) AdminDebitTon(ctx context.Context, userID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, "", domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminDebitTon(ctx, userID, amount, reason, peer, date, title, desc)
-}
-
-// AdminCreditChannelStars (раунд 54; раунд 55 возвращает transaction_id) —
-// выдача звёзд в канальный леджер (канал/мегагруппа).
-func (s *Service) AdminCreditChannelStars(ctx context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, "", domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminCreditChannelStars(ctx, channelID, amount, reason, peer, date, title, desc)
-}
-
-// AdminCreditChannelTon (раунд 54; раунд 55 возвращает transaction_id) —
-// выдача TON (нанотоны) в канальный леджер.
-func (s *Service) AdminCreditChannelTon(ctx context.Context, channelID, amount int64,
-	reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (int64, string, error) {
-	if s == nil || s.lifecycle == nil {
-		return 0, "", domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.AdminCreditChannelTon(ctx, channelID, amount, reason, peer, date, title, desc)
-}
-
-// EmojiStakeGame (раунд 55) — состояние игры «Emoji Stake» с ленивым созданием
-// состояния (первое открытие меню игры выдаёт свежий game_hash).
-func (s *Service) EmojiStakeGame(ctx context.Context, userID int64, now int) (domain.EmojiStakeState, error) {
-	if s == nil || s.lifecycle == nil {
-		return domain.EmojiStakeState{}, domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.EmojiStakeGame(ctx, userID, now)
-}
-
-// EmojiStakeSettle (раунд 55) — атомарный раунд «Emoji Stake»: списание ставки
-// и зачисление выигрыша от имени 777000 (заголовок «Emoji Stake»).
-func (s *Service) EmojiStakeSettle(ctx context.Context, req domain.EmojiStakeSettle) (domain.EmojiStakeResult, error) {
-	if s == nil || s.lifecycle == nil {
-		return domain.EmojiStakeResult{}, domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.EmojiStakeSettle(ctx, req)
-}
-
 func (s *Service) TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
 	if s == nil || s.lifecycle == nil {
 		return domain.TonTransactionPage{}, nil
@@ -1150,71 +913,6 @@ func (s *Service) TonTransactionsByID(ctx context.Context, userID int64, ids []s
 		return nil, nil
 	}
 	return s.lifecycle.TonTransactionsByID(ctx, userID, ids)
-}
-
-// TonTotalReceived — «Всего поступлений» TON (раунд 47, статистика пополнения
-// баланса): сумма кредитных проводок личного TON-леджера. Опционально:
-// memory/lifecycle-хранилища без метода дают 0.
-func (s *Service) TonTotalReceived(ctx context.Context, userID int64) (int64, error) {
-	if s == nil || s.lifecycle == nil || userID <= 0 {
-		return 0, nil
-	}
-	reader, ok := s.lifecycle.(interface {
-		TonTotalReceived(ctx context.Context, userID int64) (int64, error)
-	})
-	if !ok {
-		return 0, nil
-	}
-	return reader.TonTotalReceived(ctx, userID)
-}
-
-// TonReceivedDaily — дневные суммы кредитных проводок личного TON-леджера
-// (раунд 49, график статистики баланса: TON-график для пользователя и бота).
-// Опционально, как TonTotalReceived: хранилища без метода дают пустую серию,
-// и RPC оставляет нейтральный StatsGraphError-стаб вместо графика.
-func (s *Service) TonReceivedDaily(ctx context.Context, userID int64) ([]domain.StarsDailyPoint, error) {
-	if s == nil || s.lifecycle == nil || userID <= 0 {
-		return nil, nil
-	}
-	reader, ok := s.lifecycle.(interface {
-		TonReceivedDaily(ctx context.Context, userID int64) ([]domain.StarsDailyPoint, error)
-	})
-	if !ok {
-		return nil, nil
-	}
-	return reader.TonReceivedDaily(ctx, userID)
-}
-
-// ChannelStarsReceivedDaily — дневные суммы кредитных проводок канального
-// Stars-леджера (раунд 49, график статистики баланса: звёздный график для
-// каналов и групп). Опционально: без метода — пустая серия.
-func (s *Service) ChannelStarsReceivedDaily(ctx context.Context, channelID int64) ([]domain.StarsDailyPoint, error) {
-	if s == nil || s.lifecycle == nil || channelID <= 0 {
-		return nil, nil
-	}
-	reader, ok := s.lifecycle.(interface {
-		ChannelStarsReceivedDaily(ctx context.Context, channelID int64) ([]domain.StarsDailyPoint, error)
-	})
-	if !ok {
-		return nil, nil
-	}
-	return reader.ChannelStarsReceivedDaily(ctx, channelID)
-}
-
-// ChannelTonReceivedDaily — дневные суммы кредитных проводок канального
-// TON-леджера (раунд 49, график статистики баланса: TON-график для
-// broadcast-каналов). Опционально: без метода — пустая серия.
-func (s *Service) ChannelTonReceivedDaily(ctx context.Context, channelID int64) ([]domain.StarsDailyPoint, error) {
-	if s == nil || s.lifecycle == nil || channelID <= 0 {
-		return nil, nil
-	}
-	reader, ok := s.lifecycle.(interface {
-		ChannelTonReceivedDaily(ctx context.Context, channelID int64) ([]domain.StarsDailyPoint, error)
-	})
-	if !ok {
-		return nil, nil
-	}
-	return reader.ChannelTonReceivedDaily(ctx, channelID)
 }
 
 // ChannelStarsTransactionsByID 按公开交易 ID 批量读取频道 Stars 流水。
@@ -1314,45 +1012,18 @@ func (s *Service) ToggleSaved(ctx context.Context, ref domain.SavedStarGiftRef, 
 	return s.store.SetUnsaved(ctx, ref, unsaved)
 }
 
-// ToggleSavedAggregate — продакшн-путь payments.saveStarGift (раунд 42): в
-// одной транзакции обновляются unsaved/pinned_order агрегата и флаг saved во
-// всех сервисных сообщениях о подарке (кнопки «показать/скрыть» в чате —
-// обычный и уникальный подарок). Изолированные memory/RPC-адаптеры без
-// lifecycle-хранилища продолжают работать через ToggleSaved.
-func (s *Service) ToggleSavedAggregate(ctx context.Context, req domain.StarGiftSavedToggleRequest) (domain.SavedStarGift, bool, error) {
-	if s == nil || s.lifecycle == nil {
-		return domain.SavedStarGift{}, false, domain.ErrStarGiftUnavailable
-	}
-	return s.lifecycle.ToggleStarGiftSaved(ctx, req)
-}
-
 // Convert keeps the in-memory/catalog store primitive available to isolated
 // tests and non-production adapters. RPC production paths must use
 // ConvertAggregate so balance credit and terminal state cannot split.
 func (s *Service) Convert(ctx context.Context, ref domain.SavedStarGiftRef) (domain.SavedStarGift, error) {
-	saved, err := s.store.MarkConverted(ctx, ref)
-	if err == nil {
-		// Раунд 41: конвертация освобождает слот улучшения (issued-1) —
-		// кэш каталога обязан уступить место свежему значению, иначе
-		// клиент продолжает видеть устаревший сапплай улучшений и
-		// доступность кнопки «Улучшить» (issued < supply_total).
-		s.InvalidateStarGiftCatalog()
-	}
-	return saved, err
+	return s.store.MarkConverted(ctx, ref)
 }
 
 func (s *Service) ConvertAggregate(ctx context.Context, req domain.StarGiftConvertRequest) (domain.StarGiftConvertResult, error) {
 	if s == nil || s.lifecycle == nil {
 		return domain.StarGiftConvertResult{}, domain.ErrStarGiftUnavailable
 	}
-	result, err := s.lifecycle.ConvertStarGift(ctx, req)
-	if err == nil {
-		// Раунд 41: слот улучшения освобождён (issued-1) — инвалидируем
-		// кэш каталога, чтобы сапплай улучшений обновился у всех клиентов
-		// сразу после конвертации (симметрично пути Upgrade).
-		s.InvalidateStarGiftCatalog()
-	}
-	return result, err
+	return s.lifecycle.ConvertStarGift(ctx, req)
 }
 
 func randomPositiveInt64() (int64, error) {

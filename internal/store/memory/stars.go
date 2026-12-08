@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"sort"
 	"sync"
 
 	"telesrv/internal/domain"
@@ -38,59 +37,6 @@ func (s *StarsStore) GetBalance(_ context.Context, userID int64) (domain.StarsBa
 		return domain.StarsBalance{UserID: userID}, nil
 	}
 	return domain.StarsBalance{UserID: userID, Balance: st.balance, Granted: st.granted}, nil
-}
-
-// TotalReceived — «Всего поступлений» (раунд 47): сумма кредитных проводок
-// (amount>0) личного леджера; семантика совпадает с postgres-версией.
-func (s *StarsStore) TotalReceived(_ context.Context, userID int64) (int64, error) {
-	if userID == 0 {
-		return 0, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.states[userID]
-	if st == nil {
-		return 0, nil
-	}
-	var total int64
-	for _, t := range st.txns {
-		if t.Amount > 0 {
-			total += t.Amount
-		}
-	}
-	return total, nil
-}
-
-// ReceivedDaily — дневные суммы кредитных проводок личного леджера
-// (раунд 48, график статистики баланса); семантика совпадает с postgres.
-func (s *StarsStore) ReceivedDaily(_ context.Context, userID int64) ([]domain.StarsDailyPoint, error) {
-	if userID == 0 {
-		return nil, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.states[userID]
-	if st == nil {
-		return nil, nil
-	}
-	byDay := make(map[int64]int64, 4)
-	order := make([]int64, 0, 4)
-	for _, t := range st.txns {
-		if t.Amount <= 0 {
-			continue
-		}
-		day := int64(t.Date) - int64(t.Date)%86400
-		if _, ok := byDay[day]; !ok {
-			order = append(order, day)
-		}
-		byDay[day] += t.Amount
-	}
-	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
-	out := make([]domain.StarsDailyPoint, 0, len(order))
-	for _, day := range order {
-		out = append(out, domain.StarsDailyPoint{Day: day, Amount: byDay[day]})
-	}
-	return out, nil
 }
 
 func (s *StarsStore) EnsureGrant(_ context.Context, userID, amount int64, date int) (domain.StarsBalance, bool, error) {
@@ -250,138 +196,7 @@ func (s *StarsStore) appendTxnFlags(st *starsState, userID, amount int64, reason
 		Refunded:     flags.Refunded,
 		GiftID:       flags.GiftID,
 		GiftIsUnique: flags.GiftIsUnique,
-		Processing:   flags.Processing,
-		Failed:       flags.Failed,
 	}
 	txn.TransactionID = domain.NewStarsTransactionID(false)
 	st.txns = append(st.txns, txn)
-}
-
-// RefundPaidMessages возвращает плательщику звёзды за ещё не возвращённые
-// платные сообщения (memory-зеркало postgres-семантики раунда 60): сумма
-// ограничена нетто-остатком платежей и балансом получателя, кратна целым
-// проводкам платежа; исходные проводки НЕ изменяются — возврат создаёт новые
-// парные записи (refunded=true) у обеих сторон.
-func (s *StarsStore) RefundPaidMessages(_ context.Context, ownerUserID, payerUserID int64, date int) (domain.PaidMessagesRefund, error) {
-	if ownerUserID == 0 || payerUserID == 0 || ownerUserID == payerUserID {
-		return domain.PaidMessagesRefund{}, domain.ErrStarsInvalidAmount
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	refund, charges := refundablePaidMessagesMemory(s, ownerUserID, payerUserID)
-	if refund <= 0 {
-		return domain.PaidMessagesRefund{}, nil
-	}
-	owner := s.states[ownerUserID]
-	if owner != nil {
-		owner.balance -= refund
-		s.appendTxnFlags(owner, ownerUserID, -refund, domain.StarsReasonPaidMessage,
-			domain.Peer{Type: domain.PeerTypeUser, ID: payerUserID}, date, "", "",
-			domain.StarsLedgerFlags{Refunded: true})
-	}
-	payer := s.states[payerUserID]
-	if payer == nil {
-		payer = &starsState{balance: 0}
-		s.states[payerUserID] = payer
-	}
-	payer.balance += refund
-	s.appendTxnFlags(payer, payerUserID, refund, domain.StarsReasonPaidMessage,
-		domain.Peer{Type: domain.PeerTypeUser, ID: ownerUserID}, date, "", "",
-		domain.StarsLedgerFlags{Refunded: true})
-	return domain.PaidMessagesRefund{Refunded: refund, ClawedBack: refund, Charges: charges}, nil
-}
-
-// refundablePaidMessagesMemory — сумма, доступная к возврату: нетто-остаток
-// платежей payer'а (минус уже сделанные возвратные проводки refunded=true),
-// не больше баланса получателя и кратный целым проводкам платежа.
-// Вызывается под s.mu.
-func refundablePaidMessagesMemory(s *StarsStore, ownerUserID, payerUserID int64) (int64, int) {
-	payer := s.states[payerUserID]
-	var gross int64
-	entries := make([]int64, 0, 8)
-	if payer != nil {
-		for _, t := range payer.txns { // txns в порядке добавления — старые первыми
-			if t.Reason == domain.StarsReasonPaidMessage && t.Amount < 0 &&
-				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == ownerUserID {
-				gross += -t.Amount
-				entries = append(entries, -t.Amount)
-			}
-		}
-	}
-	if gross <= 0 {
-		return 0, 0
-	}
-	var prior int64
-	if payer != nil {
-		for _, t := range payer.txns {
-			if t.Reason == domain.StarsReasonPaidMessage && t.Amount > 0 && t.Refunded &&
-				t.Peer.Type == domain.PeerTypeUser && t.Peer.ID == ownerUserID {
-				prior += t.Amount
-			}
-		}
-	}
-	unrefunded := gross - prior
-	if unrefunded <= 0 {
-		return 0, 0
-	}
-	var balance int64
-	if owner := s.states[ownerUserID]; owner != nil {
-		balance = owner.balance
-	}
-	cap := unrefunded
-	if balance < cap {
-		cap = balance
-	}
-	if cap <= 0 {
-		return 0, 0
-	}
-	var refund int64
-	count := 0
-	consumed := int64(0)
-	for _, entry := range entries {
-		if consumed < prior {
-			consumed += entry
-			continue
-		}
-		if refund+entry > cap {
-			break
-		}
-		refund += entry
-		count++
-	}
-	return refund, count
-}
-
-// RefundablePaidMessagesRevenue возвращает сумму, доступную к возврату
-// получателем (memory-зеркало postgres-семантики раунда 60).
-func (s *StarsStore) RefundablePaidMessagesRevenue(_ context.Context, ownerUserID, payerUserID int64) (int64, error) {
-	if ownerUserID == 0 || payerUserID == 0 || ownerUserID == payerUserID {
-		return 0, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	refund, _ := refundablePaidMessagesMemory(s, ownerUserID, payerUserID)
-	return refund, nil
-}
-
-// PaidMessagesRevenue возвращает непогашенную сумму платежей payer'а за
-// сообщения в адрес peer'а (memory-зеркало postgres-семантики).
-func (s *StarsStore) PaidMessagesRevenue(_ context.Context, payerUserID int64, peer domain.Peer) (int64, error) {
-	if payerUserID == 0 || peer.ID == 0 {
-		return 0, nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.states[payerUserID]
-	if st == nil {
-		return 0, nil
-	}
-	var total int64
-	for _, t := range st.txns {
-		if t.Reason == domain.StarsReasonPaidMessage && t.Amount < 0 &&
-			t.Peer.Type == peer.Type && t.Peer.ID == peer.ID && !t.Refunded {
-			total += -t.Amount
-		}
-	}
-	return total, nil
 }
