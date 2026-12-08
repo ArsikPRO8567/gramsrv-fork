@@ -351,10 +351,8 @@ func (r *Router) resolveServiceAccountRef(ctx context.Context, actorUserID int64
         return serviceAccountRef{Peer: domain.Peer{Type: domain.PeerTypeUser, ID: user.ID}}, nil
 }
 
-// userIdentityResolver mirrors UserIdentityService.ResolveUsername.
-type userIdentityResolver interface {
-        ResolveUsername(ctx context.Context, currentUserID int64, username string) (domain.User, bool, error)
-}
+// userIdentityResolver объявлен в messages_premium_command.go (один общий
+// интерфейс на пакет internal/rpc — повторное объявление здесь ломало билд).
 
 // execServiceAccountPremium — выдача подписки: получатель — только
 // пользователь (канальный premium в модели сервера не существует — команда
