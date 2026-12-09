@@ -17,27 +17,34 @@ import (
         "telesrv/internal/domain"
 )
 
-// Раунды 55/56/59/61: команды служебного аккаунта 777000 (аналог тестового
+// Раунды 55/56/59/61/62: команды служебного аккаунта 777000 (аналог тестового
 // сервера Telegram, где 777000 выдаёт премиум/звёзды/TON разработчикам).
 //
 // Формат (принимается в личных сообщениях к 777000):
 //
-//      /{premium|stars|ton} {количество} {получатель} {[необязательно] отправитель} {[premium] is_giftcode}
+//      /{premium|stars|ton} {количество} {получатель} {[необяз.] отправитель} {[premium] is_giftcode:value} {[premium] as_prize:value}
 //
+//   - ОБЯЗАТЕЛЬНЫ только 2 аргумента — количество и получатель (раунд 62);
+//     остальные параметры опциональны и могут идти в любом порядке после
+//     получателя;
 //   - premium — месяцы (целое); stars — целое; ton — дробное (пример 1.0005);
-//   - получатель — user:100100 | channel:2 | me | 100100 | @username
-//     («me» — самому себе; для premium каналы не поддерживаются: канальная
-//     подписка в модели сервера не существует — команда молча не выполняется);
-//   - отправитель — user:111222 | 111222 | @username: от его имени уходит
-//     сервисное сообщение, записывается транзакция и отправляются средства
-//     (или подписка); по умолчанию отправитель — 777000;
-//   - is_giftcode (только premium, синтаксис раунда 60) — true|false: при
-//     true получателю вместо подписки уходит гифткод
-//     (messageActionGiftCode с slug, активация payments.applyGiftCode).
+//   - получатель и отправитель — user:100100 | channel:2 | me | 100100 |
+//     @username; «me» в получателе — самому автору команды, «me» в поле
+//     отправителя — выдача от имени самого автора (раунд 62; для premium
+//     канальные получатели не поддерживаются: канальная подписка в модели
+//     сервера не существует — команда молча не выполняется);
+//   - отправитель по умолчанию — 777000;
+//   - is_giftcode (только premium) — true|false: при true получателю вместо
+//     подписки уходит гифткод (messageActionGiftCode с slug, активация
+//     payments.applyGiftCode);
+//   - as_prize (только premium, раунд 62) — true|false: сообщение
+//     messageActionGiftCode с гифткодом и полной ценой приза
+//     (currency/amount/crypto_currency/crypto_amount); указанный as_prize
+//     игнорирует is_giftcode — сообщение принудительно содержит гифткод.
+//     Формат указания флагов: is_giftcode:false, as_prize:true.
 //
-// Команда выполняется только для аккаунтов с флагом service_account ИЛИ
-// support (раунд 61: регрессия — команды от сервисных аккаунтов не
-// исполнялись, а на /premium приходил текстовый ответ). Ответ на команду не
+// Команда выполняется только для аккаунтов с флагом service_account (раунд
+// 62: флаг support права на команды больше не даёт). Ответ на команду не
 // отправляется ни при успехе, ни при ошибке — исполнение тихое, ошибки только
 // в лог. Получателю-каналу сервисное сообщение не отправляется, но транзакция
 // создаётся. Стикер подарка нормализуется по диапазону месяцев
@@ -75,6 +82,7 @@ type serviceAccountCommand struct {
         Recipient  serviceAccountRef
         Sender     serviceAccountRef // zero = отправитель по умолчанию (777000)
         IsGiftcode bool              // только premium (раунд 60/61)
+        AsPrize    bool              // только premium (раунд 62): гифткод с полной ценой приза
 }
 
 // parseServiceAccountRef разбирает "user:100100" / "channel:2" / "me" /
@@ -154,17 +162,40 @@ func parseServiceAccountFlag(field string) (value, isFlag bool) {
         return false, false
 }
 
+// parseServiceAccountNamedFlag разбирает флаг формата «имя:значение» (раунд
+// 62: is_giftcode:false, as_prize:true). Возвращает имя, значение и признак,
+// что поле вообще является named-флагом.
+func parseServiceAccountNamedFlag(field string) (name string, value, isFlag bool) {
+        name, raw, ok := strings.Cut(field, ":")
+        if !ok || name == "" || raw == "" {
+                return "", false, false
+        }
+        switch strings.ToLower(strings.TrimSpace(name)) {
+        case "is_giftcode", "as_prize":
+        default:
+                return "", false, false
+        }
+        value, ok = parseServiceAccountFlag(raw)
+        if !ok {
+                return "", false, false
+        }
+        return strings.ToLower(name), value, true
+}
+
 // parseServiceAccountCommand разбирает текст команды; ok=false — это не
 // команда 777000 (обычный текст), ошибки количества/пиров тоже дают
 // ok=false, чтобы молча не реагировать на мусор.
 //
-// Аргументы: {количество} {получатель} [отправитель] [is_giftcode].
-// Для premium четвертое поле true/false трактуется как is_giftcode
-// (отправитель по умолчанию), пятое — всегда is_giftcode. Для stars/ton
-// максимум три аргумента.
+// Аргументы (раунд 62): {количество} {получатель} [отправитель|флаг...].
+// Обязательны только первые два. Далее в любом порядке: отправитель
+// (user:…/@username/число/me) и named-флаги is_giftcode:value / as_prize:value
+// (только premium; bare true/false остаётся допустимым как is_giftcode —
+// совместимость с синтаксисом раунда 60).
 func parseServiceAccountCommand(text string) (*serviceAccountCommand, bool) {
         fields := strings.Fields(strings.TrimSpace(text))
-        if len(fields) < 3 || len(fields) > 5 {
+        // Раунд 62: максимум 6 полей — команда + количество + получатель +
+        // отправитель + два named-флага (is_giftcode, as_prize).
+        if len(fields) < 3 || len(fields) > 6 {
                 return nil, false
         }
         if !strings.HasPrefix(fields[0], "/") {
@@ -199,31 +230,44 @@ func parseServiceAccountCommand(text string) (*serviceAccountCommand, bool) {
         }
         cmd.Recipient = recipient
         senderSet := false
+        bareFlagSet := false
         for i := 3; i < len(fields); i++ {
-                value, isFlag := parseServiceAccountFlag(fields[i])
-                isLast := i == len(fields)-1
-                if cmd.Kind == "premium" && isFlag && (isLast || i == 3) {
-                        // is_giftcode: четвертое поле (sender по умолчанию) или пятое.
-                        // true/false не может быть отправителем, поэтому четвертое поле
-                        // true/false — is_giftcode без sender; пятое поле тогда лишнее.
-                        if i == 3 && len(fields) == 5 {
+                // Named-флаг формата «имя:значение» (раунд 62) — только для premium.
+                if name, value, isNamed := parseServiceAccountNamedFlag(fields[i]); isNamed {
+                        if cmd.Kind != "premium" {
                                 return nil, false
                         }
+                        if name == "is_giftcode" {
+                                cmd.IsGiftcode = value
+                        } else {
+                                cmd.AsPrize = value
+                        }
+                        continue
+                }
+                // Bare true/false — legacy-флаг is_giftcode раунда 60 (премиум);
+                // допустим и после явного отправителя (полный синтаксис раунда 60:
+                // «/premium 9 @alice @bob true»). Второй bare-флаг — мусор.
+                if value, isFlag := parseServiceAccountFlag(fields[i]); isFlag {
+                        if cmd.Kind != "premium" || bareFlagSet {
+                                return nil, false
+                        }
+                        bareFlagSet = true
                         cmd.IsGiftcode = value
                         continue
                 }
                 if senderSet {
                         return nil, false // отправитель уже задан — лишнее поле
                 }
-                if isFlag {
-                        return nil, false // флаг не в допустимой позиции
-                }
                 sender, ok := parseServiceAccountRef(fields[i], false)
-                if !ok || sender.Me {
-                        return nil, false // «me» — не отправитель
+                if !ok {
+                        return nil, false // «me» в поле отправителя допустим (раунд 62)
                 }
                 cmd.Sender = sender
                 senderSet = true
+        }
+        if cmd.AsPrize {
+                // as_prize принудительно содержит гифткод — is_giftcode игнорируется.
+                cmd.IsGiftcode = true
         }
         return cmd, true
 }
@@ -247,22 +291,15 @@ func serviceCommandRandomID() int64 {
         return id
 }
 
-// issuerMayRunServiceCommand — флаг service_account ИЛИ support у автора
-// команды (раунд 61: union взамен одиночных проверок раундов 55/60, из-за
-// которого команды сервисных аккаунтов молча отбрасывались, а /premium
-// отвечал отказом).
+// issuerMayRunServiceCommand — флаг service_account у автора команды
+// (раунд 62: флаг support права на команды 777000 больше не даёт — команды
+// выполняются только для аккаунтов, помеченных service_account).
 func (r *Router) issuerMayRunServiceCommand(ctx context.Context, actorUserID int64) bool {
         if actorUserID <= 0 {
                 return false
         }
-        if r.actorIsServiceAccount(ctx, r.deps.GiftActorRules, actorUserID) {
-                return true
-        }
-        if r.deps.Users == nil {
-                return false
-        }
-        issuer, err := r.deps.Users.Self(ctx, actorUserID)
-        return err == nil && issuer.Support
+        // Раунд 62: только service_account; support-аккаунты больше не проходят.
+        return r.actorIsServiceAccount(ctx, r.deps.GiftActorRules, actorUserID)
 }
 
 // execServiceAccountCommand — точка входа команды из sendOutgoing: разбирает
@@ -284,7 +321,10 @@ func (r *Router) execServiceAccountCommand(ctx context.Context, actorUserID, ran
                 return
         }
         senderID := domain.OfficialSystemUserID
-        if !cmd.Sender.Me && (cmd.Sender.Peer.ID > 0 || cmd.Sender.Username != "") {
+        if cmd.Sender.Me {
+                // Раунд 62: «me» в поле отправителя — выдача от имени автора команды.
+                senderID = actorUserID
+        } else if cmd.Sender.Peer.ID > 0 || cmd.Sender.Username != "" {
                 senderRef, serr := r.resolveServiceAccountRef(ctx, actorUserID, cmd.Sender)
                 if serr != nil || senderRef.Peer.Type != domain.PeerTypeUser || senderRef.Peer.ID <= 0 {
                         r.logServiceCommandFailure(ctx, actorUserID, 0, cmd.Kind, fmt.Errorf("invalid sender ref: %w", serr))
@@ -304,7 +344,7 @@ func (r *Router) execServiceAccountCommand(ctx context.Context, actorUserID, ran
                         execErr = fmt.Errorf("premium recipient must be a user")
                         break
                 }
-                execErr = r.execServiceAccountPremium(ctx, actorUserID, senderID, recipient.ID, cmd.Months, cmd.IsGiftcode, randomID)
+                execErr = r.execServiceAccountPremium(ctx, actorUserID, senderID, recipient.ID, cmd.Months, cmd.IsGiftcode, cmd.AsPrize, randomID)
         case "stars":
                 execErr = r.execServiceAccountStars(ctx, senderID, recipient, cmd.Stars)
         case "ton":
@@ -358,12 +398,16 @@ func (r *Router) resolveServiceAccountRef(ctx context.Context, actorUserID int64
 // пользователь (канальный premium в модели сервера не существует — команда
 // молча игнорируется). Подписка выдаётся premium-сервисом, сервисное
 // сообщение messageActionGiftPremium уходит от имени отправителя. Стикер
-// нормализуется диапазоном месяцев (PremiumGiftStickerDays). is_giftcode=true
-// (раунд 60/61): вместо прямой выдачи создаётся гифткод
-// (Premium.CreateGiftCode), получателю уходит messageActionGiftCode с slug —
-// активация payments.applyGiftCode либо пересылка сообщения другому
-// пользователю.
-func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, senderID, recipientID int64, months int, isGiftcode bool, randomID int64) error {
+// нормализуется диапазоном месяцев (PremiumGiftStickerDays). as_prize=true
+// (раунд 62): вместо подписки создаётся гифткод (Premium.CreateGiftCode) и
+// отправляется messageActionGiftCode с полной ценой приза
+// (currency/amount/crypto_currency/crypto_amount) — клиент рендерит
+// «призовое» сообщение; is_giftcode=true: гифткод без ценовых полей.
+// Активация — payments.applyGiftCode либо пересылка сообщения другому
+// пользователю. И в режиме подписки, и при активации гифткода срок прибавляется
+// к действующей подписке получателя (см. GrantPremiumEntitlement /
+// RedeemPremiumGiftCode: старт от max(now, premium_expires_at)).
+func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, senderID, recipientID int64, months int, isGiftcode, asPrize bool, randomID int64) error {
         if r.deps.Premium == nil {
                 return fmt.Errorf("premium dependency is not configured")
         }
@@ -396,6 +440,19 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
                 if r.deps.Messages == nil {
                         return nil
                 }
+                action := &domain.MessageGiftCodeAction{
+                        Days: domain.PremiumGiftStickerDays(months),
+                        Slug: code.Slug,
+                }
+                if asPrize {
+                        // Раунд 62: as_prize — сообщение с полной ценой приза; клиент
+                        // рендерит её в карточке гифткода (как у prize-сообщений розыгрышей).
+                        nanoton := domain.PremiumGiftTonNanoton(priceStars)
+                        action.Currency = "USD"
+                        action.Amount = domain.GiftTonUsdCents(nanoton)
+                        action.CryptoCurrency = "TON"
+                        action.CryptoAmount = nanoton
+                }
                 _, err = r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                         SenderUserID:    senderID,
                         RecipientUserID: recipientID,
@@ -403,10 +460,7 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
                         Date:            now,
                         Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
                                 ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftCode,
-                                        GiftCode: &domain.MessageGiftCodeAction{
-                                                Days: domain.PremiumGiftStickerDays(months),
-                                                Slug: code.Slug,
-                                        }}},
+                                        GiftCode: action}},
                 })
                 return err
         }

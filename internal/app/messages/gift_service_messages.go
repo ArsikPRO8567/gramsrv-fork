@@ -25,12 +25,12 @@
 package messages
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/binary"
-	"fmt"
+        "context"
+        "crypto/sha256"
+        "encoding/binary"
+        "fmt"
 
-	"telesrv/internal/domain"
+        "telesrv/internal/domain"
 )
 
 // SendSystemGiftStarsServiceMessage отправляет получателю userID сервисное
@@ -40,30 +40,30 @@ import (
 // не плодит дубли сообщения, а разные команды с одинаковой суммой и датой
 // не склеиваются.
 func (s *Service) SendSystemGiftStarsServiceMessage(ctx context.Context, senderUserID, recipientUserID int64,
-	grantKey string, action domain.MessageGiftStarsAction, date int) error {
-	if s == nil || s.messages == nil {
-		return domain.ErrMessageEmpty
-	}
-	// Раунд 56: Stars=0 легален для чисто TON-выдачи (crypto-пара несёт цену).
-	if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 {
-		return domain.ErrMessageEmpty
-	}
-	if action.Stars <= 0 && (action.CryptoCurrency == "" || action.CryptoAmount <= 0) {
-		return domain.ErrMessageEmpty
-	}
-	media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
-		ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftStars, GiftStars: &action}}
-	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-stars:%s:%d:%d:%d:%d:%d",
-		grantKey, senderUserID, recipientUserID, action.Stars, action.Amount, date)))
-	_, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
-		SenderUserID:           senderUserID,
-		RecipientUserID:        recipientUserID,
-		RandomID:               systemGiftRandomID("stars", grantKey, senderUserID, recipientUserID),
-		Date:                   date,
-		IdempotencyFingerprint: fingerprint[:],
-		Media:                  media,
-	})
-	return err
+        grantKey string, action domain.MessageGiftStarsAction, date int) error {
+        if s == nil || s.messages == nil {
+                return domain.ErrMessageEmpty
+        }
+        // Раунд 56: Stars=0 легален для чисто TON-выдачи (crypto-пара несёт цену).
+        if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 {
+                return domain.ErrMessageEmpty
+        }
+        if action.Stars <= 0 && (action.CryptoCurrency == "" || action.CryptoAmount <= 0) {
+                return domain.ErrMessageEmpty
+        }
+        media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftStars, GiftStars: &action}}
+        fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-stars:%s:%d:%d:%d:%d:%d",
+                grantKey, senderUserID, recipientUserID, action.Stars, action.Amount, date)))
+        _, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
+                SenderUserID:           senderUserID,
+                RecipientUserID:        recipientUserID,
+                RandomID:               systemGiftRandomID("stars", grantKey, senderUserID, recipientUserID),
+                Date:                   date,
+                IdempotencyFingerprint: fingerprint[:],
+                Media:                  media,
+        })
+        return err
 }
 
 // SendSystemGiftTonServiceMessage отправляет получателю userID сервисное
@@ -78,27 +78,27 @@ func (s *Service) SendSystemGiftStarsServiceMessage(ctx context.Context, senderU
 // раундов 55/56. BalanceAfter кодируется как и для GiftStars — привязывает
 // non-PTS updateStarsBalance (StarsTonAmount) к сообщению.
 func (s *Service) SendSystemGiftTonServiceMessage(ctx context.Context, senderUserID, recipientUserID int64,
-	grantKey string, action domain.MessageGiftTonAction, date int) error {
-	if s == nil || s.messages == nil {
-		return domain.ErrMessageEmpty
-	}
-	if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 ||
-		action.CryptoCurrency == "" || action.CryptoAmount <= 0 {
-		return domain.ErrMessageEmpty
-	}
-	media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
-		ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftTon, GiftTon: &action}}
-	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-ton:%s:%d:%d:%d:%d",
-		grantKey, senderUserID, recipientUserID, action.Amount, date)))
-	_, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
-		SenderUserID:           senderUserID,
-		RecipientUserID:        recipientUserID,
-		RandomID:               systemGiftRandomID("ton", grantKey, senderUserID, recipientUserID),
-		Date:                   date,
-		IdempotencyFingerprint: fingerprint[:],
-		Media:                  media,
-	})
-	return err
+        grantKey string, action domain.MessageGiftTonAction, date int) error {
+        if s == nil || s.messages == nil {
+                return domain.ErrMessageEmpty
+        }
+        if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 ||
+                action.CryptoCurrency == "" || action.CryptoAmount <= 0 {
+                return domain.ErrMessageEmpty
+        }
+        media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftTon, GiftTon: &action}}
+        fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-ton:%s:%d:%d:%d:%d",
+                grantKey, senderUserID, recipientUserID, action.Amount, date)))
+        _, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
+                SenderUserID:           senderUserID,
+                RecipientUserID:        recipientUserID,
+                RandomID:               systemGiftRandomID("ton", grantKey, senderUserID, recipientUserID),
+                Date:                   date,
+                IdempotencyFingerprint: fingerprint[:],
+                Media:                  media,
+        })
+        return err
 }
 
 // SendSystemGiftPremiumServiceMessage — сервисное сообщение о выдаче
@@ -108,38 +108,66 @@ func (s *Service) SendSystemGiftTonServiceMessage(ctx context.Context, senderUse
 // блок премиум-подарка из набора премиум-стикеров по числу месяцев.
 // days — длительность подписки в днях, message — опциональная подпись.
 func (s *Service) SendSystemGiftPremiumServiceMessage(ctx context.Context, senderUserID, recipientUserID int64,
-	grantKey string, action domain.MessageGiftPremiumAction, date int) error {
-	if s == nil || s.messages == nil {
-		return domain.ErrMessageEmpty
-	}
-	if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 || action.Days <= 0 {
-		return domain.ErrMessageEmpty
-	}
-	if action.CryptoAmount <= 0 || action.CryptoCurrency == "" {
-		return domain.ErrMessageEmpty
-	}
-	media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
-		ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftPremium, GiftPremium: &action}}
-	fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-premium:%s:%d:%d:%d:%d",
-		grantKey, senderUserID, recipientUserID, action.Days, action.CryptoAmount)))
-	_, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
-		SenderUserID:           senderUserID,
-		RecipientUserID:        recipientUserID,
-		RandomID:               systemGiftRandomID("premium", grantKey, senderUserID, recipientUserID),
-		Date:                   date,
-		IdempotencyFingerprint: fingerprint[:],
-		Media:                  media,
-	})
-	return err
+        grantKey string, action domain.MessageGiftPremiumAction, date int) error {
+        if s == nil || s.messages == nil {
+                return domain.ErrMessageEmpty
+        }
+        if senderUserID <= 0 || recipientUserID <= 0 || action.Currency == "" || action.Amount <= 0 || action.Days <= 0 {
+                return domain.ErrMessageEmpty
+        }
+        if action.CryptoAmount <= 0 || action.CryptoCurrency == "" {
+                return domain.ErrMessageEmpty
+        }
+        media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftPremium, GiftPremium: &action}}
+        fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-premium:%s:%d:%d:%d:%d",
+                grantKey, senderUserID, recipientUserID, action.Days, action.CryptoAmount)))
+        _, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
+                SenderUserID:           senderUserID,
+                RecipientUserID:        recipientUserID,
+                RandomID:               systemGiftRandomID("premium", grantKey, senderUserID, recipientUserID),
+                Date:                   date,
+                IdempotencyFingerprint: fingerprint[:],
+                Media:                  media,
+        })
+        return err
+}
+
+// SendSystemGiftCodeServiceMessage — сервисное сообщение messageActionGiftCode
+// о выданном гифткоде (раунд 62: /premium is_giftcode/as_prize и настраиваемая
+// выдача premium в админке). Полная цена приза (currency/amount/crypto-пара)
+// заполняется только для «призовых» сообщений (as_prize); Days — нормализованный
+// диапазон месяцев стикера (1-5 зелёный / 6-11 синий / 12+ красный).
+func (s *Service) SendSystemGiftCodeServiceMessage(ctx context.Context, senderUserID, recipientUserID int64,
+        grantKey string, action domain.MessageGiftCodeAction, date int) error {
+        if s == nil || s.messages == nil {
+                return domain.ErrMessageEmpty
+        }
+        if senderUserID <= 0 || recipientUserID <= 0 || action.Days <= 0 || action.Slug == "" {
+                return domain.ErrMessageEmpty
+        }
+        media := &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+                ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftCode, GiftCode: &action}}
+        fingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:admin-gift-code:%s:%d:%d:%s:%d",
+                grantKey, senderUserID, recipientUserID, action.Slug, date)))
+        _, err := s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{
+                SenderUserID:           senderUserID,
+                RecipientUserID:        recipientUserID,
+                RandomID:               systemGiftRandomID("giftcode", grantKey, senderUserID, recipientUserID),
+                Date:                   date,
+                IdempotencyFingerprint: fingerprint[:],
+                Media:                  media,
+        })
+        return err
 }
 
 // systemGiftRandomID — детерминированный nonzero random_id из неизменяемых
 // частей гранта (ключ команды + отправитель + получатель).
 func systemGiftRandomID(kind, grantKey string, senderUserID, recipientUserID int64) int64 {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("telesrv:system-gift:%s:%s:%d:%d", kind, grantKey, senderUserID, recipientUserID)))
-	id := int64(binary.LittleEndian.Uint64(sum[:8]) & 0x7fffffffffffffff)
-	if id == 0 {
-		return 1
-	}
-	return id
+        sum := sha256.Sum256([]byte(fmt.Sprintf("telesrv:system-gift:%s:%s:%d:%d", kind, grantKey, senderUserID, recipientUserID)))
+        id := int64(binary.LittleEndian.Uint64(sum[:8]) & 0x7fffffffffffffff)
+        if id == 0 {
+                return 1
+        }
+        return id
 }

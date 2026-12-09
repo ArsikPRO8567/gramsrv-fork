@@ -51,6 +51,9 @@ func scanGiftCode(row pgx.Row) (domain.GiftCode, error) {
 
 // CreateGiftCode выпускает код. Повторный вызов с тем же slug возвращает
 // существующий код без ошибки (идемпотентный выпуск в транзакции розыгрыша).
+// Раунд 62: code.CreatedAt > 0 задаёт дату создания кода явно — дата начала
+// розыгрыша для призовых кодов (в параметрах гифткода присутствует дата
+// начала розыгрыша).
 func (s *GiftCodesStore) CreateGiftCode(ctx context.Context, code domain.GiftCode) (domain.GiftCode, error) {
         if code.Slug == "" || len(code.Slug) > domain.MaxGiftCodeSlugLen || code.Months <= 0 || code.Days <= 0 {
                 return domain.GiftCode{}, domain.ErrGiftCodeInvalid
@@ -61,13 +64,19 @@ func (s *GiftCodesStore) CreateGiftCode(ctx context.Context, code domain.GiftCod
         if code.Source == "" {
                 code.Source = domain.GiftCodeSourceGiveaway
         }
+        createdAtExpr := `now()`
+        args := []any{code.Slug, code.CreatorUserID, code.ChannelID, code.GiveawayMsgID, code.Months, code.Days,
+                code.ViaGiveaway, code.Unclaimed, code.Source, code.Status}
+        if code.CreatedAt > 0 {
+                createdAtExpr = `to_timestamp($11)`
+                args = append(args, code.CreatedAt)
+        }
         err := s.db.QueryRow(ctx, `INSERT INTO gift_codes
 (slug, creator_user_id, channel_id, giveaway_message_id, months, days, via_giveaway, unclaimed, source, status, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,`+createdAtExpr+`)
 ON CONFLICT (slug) DO UPDATE SET slug=EXCLUDED.slug
 RETURNING `+giftCodeColumns,
-                code.Slug, code.CreatorUserID, code.ChannelID, code.GiveawayMsgID, code.Months, code.Days,
-                code.ViaGiveaway, code.Unclaimed, code.Source, code.Status).
+                args...).
                 Scan(&code.Slug, &code.CreatorUserID, &code.ChannelID, &code.GiveawayMsgID, &code.Months, &code.Days,
                         &code.ViaGiveaway, &code.Unclaimed, &code.Source, &code.Status, &code.UsedByUserID, &code.UsedAt, &code.CreatedAt)
         if err != nil {

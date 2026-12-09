@@ -270,17 +270,27 @@ func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCh
                 return nil, giftSlugInvalidErr()
         }
         // Раунд 60: коды, выпущенные командой /premium (is_giftcode=true).
+        // Раунд 62: статус подарочной ссылки (payments.checkGiftCode) несёт
+        // отправителя (from_id — создатель кода), нормализованные дни стикера
+        // и дату выдачи; активированные коды — to_id/used_date.
         if r.deps.Premium != nil {
                 if premiumCode, found, findErr := r.deps.Premium.GiftCode(ctx, req.Slug); findErr == nil && found && premiumCode.Slug == req.Slug {
                         out := &tg.PaymentsCheckedGiftCode{
                                 Date: premiumCode.CreatedAt, Days: domain.PremiumGiftStickerDays(premiumCode.Months),
                                 Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
                         }
+                        users := premiumGiftCodeUsers(premiumCode, userID)
+                        if premiumCode.CreatedBy > 0 {
+                                out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.CreatedBy}))
+                                if !containsUserID(users, premiumCode.CreatedBy) {
+                                        users = append(users, premiumCode.CreatedBy)
+                                }
+                        }
                         if premiumCode.RedeemedBy > 0 {
                                 out.SetUsedDate(premiumCode.RedeemedAt)
                                 out.SetToID(premiumCode.RedeemedBy)
                         }
-                        out.Users = tgUsersForViewer(userID, r.domainUsersForIDs(ctx, userID, premiumGiftCodeUsers(premiumCode, userID)))
+                        out.Users = tgUsersForViewer(userID, r.domainUsersForIDs(ctx, userID, users))
                         return out, nil
                 }
         }
@@ -300,6 +310,13 @@ func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCh
         out := &tg.PaymentsCheckedGiftCode{
                 Date: code.CreatedAt, Days: code.Days,
                 Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
+        }
+        // Раунд 62: дни стикера нормализуются диапазоном месяцев — сырые дни
+        // плана (например 7 месяцев = 210) клиент не знает и рисует зелёный.
+        if code.Months > 0 {
+                out.Days = domain.PremiumGiftStickerDays(code.Months)
+        } else if code.Days > 0 {
+                out.Days = domain.PremiumGiftStickerDays(code.Days / 30)
         }
         if code.ViaGiveaway {
                 out.ViaGiveaway = true
@@ -322,8 +339,9 @@ func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCh
 
 // onPaymentsApplyGiftCode — payments.applyGiftCode: активация гифткода.
 // Активировать могут только пользователи и служебные боты (обычные боты
-// отклоняются). Активный Premium до код возвращает
-// PREMIUM_SUB_ACTIVE_UNTIL_<unixtime>.
+// отклоняются). Раунд 62: активация при активной подписке больше не
+// отклоняется (PREMIUM_SUB_ACTIVE_UNTIL) — срок гифткода прибавляется к
+// действующей подписке (старт entitlement от max(now, premium_expires_at)).
 func (r *Router) onPaymentsApplyGiftCode(ctx context.Context, req *tg.PaymentsApplyGiftCodeRequest) (tg.UpdatesClass, error) {
         userID, _, err := r.currentUserID(ctx)
         if err != nil {
@@ -339,17 +357,7 @@ func (r *Router) onPaymentsApplyGiftCode(ctx context.Context, req *tg.PaymentsAp
         if r.userIsBot(ctx, userID) && !domain.IsSystemUserID(userID) {
                 return nil, tgerr.New(400, "GIFTCODE_NOT_ALLOWED")
         }
-        viewer, found, err := r.deps.Users.ByID(ctx, userID, userID)
-        if err != nil {
-                return nil, internalErr()
-        }
-        if !found {
-                return nil, userIDInvalidErr()
-        }
         now := int(r.clock.Now().Unix())
-        if viewer.PremiumUntil > now {
-                return nil, tgerr.New(420, fmt.Sprintf("PREMIUM_SUB_ACTIVE_UNTIL_%d", viewer.PremiumUntil))
-        }
         // Раунд 60: сначала пробуем код команды /premium (is_giftcode=true).
         // PREMIUM_GIFT_CODE_INVALID означает «в новом хранилище кода нет» —
         // падаем в легаси-хранилище розыгрышей/premium-бота.
@@ -407,4 +415,14 @@ func premiumGiftCodeUsers(code domain.PremiumGiftCode, viewerID int64) []int64 {
                 ids = append(ids, viewerID)
         }
         return ids
+}
+
+// containsUserID — есть ли id в списке (раунд 62, проекция отправителя кода).
+func containsUserID(ids []int64, id int64) bool {
+        for _, candidate := range ids {
+                if candidate == id {
+                        return true
+                }
+        }
+        return false
 }

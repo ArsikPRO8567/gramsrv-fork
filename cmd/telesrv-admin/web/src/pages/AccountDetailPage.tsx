@@ -20,6 +20,11 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [months, setMonths] = useState("1");
+  // Раунд 62: настраиваемая выдача premium — отправитель/получатель, гифткод/приз.
+  const [premiumSender, setPremiumSender] = useState("");
+  const [premiumRecipient, setPremiumRecipient] = useState("");
+  const [premiumAsGiftcode, setPremiumAsGiftcode] = useState(false);
+  const [premiumAsPrize, setPremiumAsPrize] = useState(false);
   const [freezeUntil, setFreezeUntil] = useState(() => toDateTimeLocal(new Date(Date.now() + 7 * 86400_000)));
   const [freezeAppealURL, setFreezeAppealURL] = useState("");
   const [avatarOpen, setAvatarOpen] = useState(false);
@@ -165,13 +170,58 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 max="120"
               />
             </label>
+            <label className="duration-field">
+              <span>{t("account.premiumSender")}</span>
+              <input
+                aria-label={t("account.premiumSenderAria")}
+                value={premiumSender}
+                onChange={(event) => setPremiumSender(event.target.value)}
+                type="number"
+                min="0"
+                placeholder="777000"
+              />
+            </label>
+            <label className="duration-field">
+              <span>{t("account.premiumRecipient")}</span>
+              <input
+                aria-label={t("account.premiumRecipientAria")}
+                value={premiumRecipient}
+                onChange={(event) => setPremiumRecipient(event.target.value)}
+                type="number"
+                min="0"
+                placeholder={String(account.ID)}
+              />
+            </label>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={premiumAsGiftcode}
+                onChange={(event) => setPremiumAsGiftcode(event.target.checked)}
+              />
+              <span>{t("account.premiumAsGiftcode")}</span>
+            </label>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={premiumAsPrize}
+                onChange={(event) => setPremiumAsPrize(event.target.checked)}
+              />
+              <span>{t("account.premiumAsPrize")}</span>
+            </label>
             <div className="action-stack">
               <ActionButton
                 label={t("account.setPremium")}
                 icon={<Sparkles size={15} />}
                 tone="warn"
                 path="/api/actions/grant-premium"
-                payload={() => ({ user_id: account.ID, months: toInt(months) })}
+                payload={() => ({
+                  user_id: account.ID,
+                  months: toInt(months),
+                  sender_user_id: toInt(premiumSender) || undefined,
+                  recipient_user_id: toInt(premiumRecipient) || undefined,
+                  as_giftcode: premiumAsGiftcode || undefined,
+                  as_prize: premiumAsPrize || undefined,
+                })}
                 onDone={load}
               />
               <ActionButton

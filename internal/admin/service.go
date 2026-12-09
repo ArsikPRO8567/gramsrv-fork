@@ -288,6 +288,9 @@ type GiftMessageSender interface {
         SendSystemGiftStarsServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftStarsAction, date int) error
         SendSystemGiftTonServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftTonAction, date int) error
         SendSystemGiftPremiumServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftPremiumAction, date int) error
+        // Раунд 62: messageActionGiftCode — гифткод (/premium as_prize / is_giftcode,
+        // а также настраиваемая выдача в админке).
+        SendSystemGiftCodeServiceMessage(ctx context.Context, senderUserID, recipientUserID int64, grantKey string, action domain.MessageGiftCodeAction, date int) error
 }
 
 // ChannelGiftNotifier (раунд 54) — сервисное сообщение в чат канала/мегагруппы
@@ -310,6 +313,9 @@ type PremiumService interface {
         Grant(ctx context.Context, req domain.PremiumAdminGrantRequest) (domain.PremiumEntitlement, domain.User, error)
         Revoke(ctx context.Context, req domain.PremiumAdminRevokeRequest) (domain.User, error)
         Refund(ctx context.Context, req domain.PremiumRefundRequest) (domain.PremiumPurchaseResult, error)
+        // Раунд 62: выпуск гифткода для настраиваемой выдачи premium
+        // (as_giftcode/as_prize).
+        CreateGiftCode(ctx context.Context, req domain.PremiumGiftCodeCreateRequest) (domain.PremiumGiftCode, error)
 }
 
 type StarsNotifier interface {
@@ -1116,6 +1122,14 @@ type GrantPremiumRequest struct {
         CommandMeta
         UserID int64 `json:"user_id"`
         Months int   `json:"months"`
+        // Раунд 62: настраиваемая выдача — отправитель и получатель сервисного
+        // сообщения/выдачи, режимы гифткода и приза (подписка по-прежнему
+        // прибавляется к действующей — GrantPremiumEntitlement стартует от
+        // max(now, premium_expires_at)).
+        RecipientUserID int64 `json:"recipient_user_id,omitempty"` // 0 = UserID
+        SenderUserID    int64 `json:"sender_user_id,omitempty"`    // 0 = 777000
+        AsGiftcode      bool  `json:"as_giftcode,omitempty"`
+        AsPrize         bool  `json:"as_prize,omitempty"`
 }
 
 type RefundPremiumRequest struct {
@@ -1758,9 +1772,45 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                 if req.DryRun {
                         return CommandResult{Message: "dry-run completed", Details: details}, nil
                 }
+                // Раунд 62: настраиваемая выдача — отправитель/получатель сервисных
+                // сообщений и режим гифткода/приза. Получатель по умолчанию — сам
+                // целевой аккаунт; отправитель по умолчанию — 777000. Выдача
+                // (прямая или через активацию гифткода) прибавляет срок к
+                // действующей подписке получателя.
+                recipientID := req.UserID
+                if req.RecipientUserID > 0 && req.RecipientUserID != req.UserID {
+                        recipient, rfound, rerr := s.users.AdminUser(ctx, req.RecipientUserID)
+                        if rerr != nil {
+                                return CommandResult{}, rerr
+                        }
+                        if !rfound {
+                                return CommandResult{}, domain.ErrUserNotFound
+                        }
+                        if recipient.Bot {
+                                return CommandResult{}, domain.ErrPremiumBotUnsupported
+                        }
+                        recipientID = req.RecipientUserID
+                        details["recipient_user_id"] = recipientID
+                }
+                senderID := domain.OfficialSystemUserID
+                if req.SenderUserID > 0 && req.SenderUserID != domain.OfficialSystemUserID {
+                        sender, sfound, serr := s.users.AdminUser(ctx, req.SenderUserID)
+                        if serr != nil {
+                                return CommandResult{}, serr
+                        }
+                        if !sfound {
+                                return CommandResult{}, domain.ErrUserNotFound
+                        }
+                        if sender.Bot {
+                                return CommandResult{}, fmt.Errorf("sender_user_id must be a user account")
+                        }
+                        senderID = req.SenderUserID
+                        details["sender_user_id"] = senderID
+                }
                 var updated domain.User
                 durationDays := req.Months * 30
                 priceStars := int64(premiumPlanFallbackStarsPerMonth) * int64(req.Months)
+                giftSlug := ""
                 if s.premium != nil {
                         actorID := premiumAdminActorID(req.Actor)
                         if req.Months == 0 {
@@ -1779,13 +1829,33 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                                 } else if !errors.Is(planErr, domain.ErrPremiumPlanUnavailable) {
                                         return CommandResult{}, planErr
                                 }
-                                _, updated, err = s.premium.Grant(ctx, domain.PremiumAdminGrantRequest{
-                                        UserID: req.UserID, ActorUserID: actorID, Months: req.Months,
-                                        DurationDays: durationDays, Date: int(s.now().Unix()),
-                                        Reason: req.Reason, CommandKey: strings.TrimSpace(req.CommandID),
-                                })
+                                if req.AsGiftcode || req.AsPrize {
+                                        // Раунд 62: гифткод вместо прямой выдачи; as_prize
+                                        // добавляет полную цену приза в messageActionGiftCode.
+                                        code, cerr := s.premium.CreateGiftCode(ctx, domain.PremiumGiftCodeCreateRequest{
+                                                Months: req.Months, DurationDays: durationDays, CreatedBy: actorID,
+                                                ActorUserID: actorID, Date: int(s.now().Unix()),
+                                                CommandKey:  strings.TrimSpace(req.CommandID),
+                                                Reason:      req.Reason,
+                                        })
+                                        if cerr != nil {
+                                                return CommandResult{}, cerr
+                                        }
+                                        giftSlug = code.Slug
+                                        details["gift_code_slug"] = code.Slug
+                                        updated = u
+                                } else {
+                                        _, updated, err = s.premium.Grant(ctx, domain.PremiumAdminGrantRequest{
+                                                UserID: req.UserID, ActorUserID: actorID, Months: req.Months,
+                                                DurationDays: durationDays, Date: int(s.now().Unix()),
+                                                Reason: req.Reason, CommandKey: strings.TrimSpace(req.CommandID),
+                                        })
+                                }
                         }
                 } else {
+                        if req.AsGiftcode || req.AsPrize {
+                                return CommandResult{}, fmt.Errorf("premium dependency is not configured")
+                        }
                         updated, err = s.users.GrantPremium(ctx, req.UserID, req.Months)
                 }
                 if err != nil {
@@ -1798,22 +1868,37 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                 }
                 // Раунд 56: сервисное сообщение «[пользователь] отправил подарок
                 // стоимостью n TON (~ n $)» с блоком премиум-подарка
-                // (messageActionGiftPremium с crypto-парой) от имени сервисного
-                // аккаунта 777000. Только при выдаче (months>0), не при отзыве.
+                // (messageActionGiftPremium с crypto-парой) от имени выбранного
+                // отправителя. Раунд 62: as_giftcode/as_prize уходят
+                // messageActionGiftCode с гифткодом; только при выдаче (months>0).
                 if req.Months > 0 && s.giftMessages != nil {
                         nanoton := domain.PremiumGiftTonNanoton(priceStars)
-                        gerr := s.giftMessages.SendSystemGiftPremiumServiceMessage(ctx, domain.OfficialSystemUserID, req.UserID,
-                                strings.TrimSpace(req.CommandID), domain.MessageGiftPremiumAction{
-                                        Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
+                        var gerr error
+                        if req.AsGiftcode || req.AsPrize {
+                                action := domain.MessageGiftCodeAction{
                                         // Раунд 61: дни проектируются диапазоном месяцев
                                         // (1-5 зелёный / 6-11 синий / 12+ красный вариант
-                                        // стикера подарка) — сырые дни плана (например 7
-                                        // месяцев = 210) клиент не знает и рисует дефолтный
-                                        // зелёный. Реальная длительность подписки остаётся
-                                        // в entitlement.
-                                        Days:           domain.PremiumGiftStickerDays(req.Months),
-                                        CryptoCurrency: "TON", CryptoAmount: nanoton,
-                                }, int(s.now().Unix()))
+                                        // стикера подарка). Реальная длительность кода
+                                        // остаётся в записи гифткода.
+                                        Days: domain.PremiumGiftStickerDays(req.Months),
+                                        Slug: giftSlug,
+                                }
+                                if req.AsPrize {
+                                        action.Currency = "USD"
+                                        action.Amount = domain.GiftTonUsdCents(nanoton)
+                                        action.CryptoCurrency = "TON"
+                                        action.CryptoAmount = nanoton
+                                }
+                                gerr = s.giftMessages.SendSystemGiftCodeServiceMessage(ctx, senderID, recipientID,
+                                        strings.TrimSpace(req.CommandID), action, int(s.now().Unix()))
+                        } else {
+                                gerr = s.giftMessages.SendSystemGiftPremiumServiceMessage(ctx, senderID, recipientID,
+                                        strings.TrimSpace(req.CommandID), domain.MessageGiftPremiumAction{
+                                                Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
+                                                Days:           domain.PremiumGiftStickerDays(req.Months),
+                                                CryptoCurrency: "TON", CryptoAmount: nanoton,
+                                        }, int(s.now().Unix()))
+                        }
                         if gerr != nil {
                                 details["gift_message_error"] = gerr.Error()
                         }

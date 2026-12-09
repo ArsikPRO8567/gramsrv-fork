@@ -145,6 +145,9 @@ VALUES($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7,$8,$9,$10,$11)`,
                 return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
         }
         result.ChannelSend = sent
+        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте
+        // розыгрыша — только в главном канале (best-effort, не откатывает оплату).
+        _ = s.sendGiveawayLaunchMessage(ctx, req.BuyerUserID, giveaway.BoostPeer.ID, 0, req.Date)
         return result, nil
 }
 
@@ -159,10 +162,12 @@ type premiumGiveawayRow struct {
         Months             int
         Users              int
         CreatedAt          int
+        UntilDate          int
         OnlyNewSubscribers bool
         WinnersAreVisible  bool
         PrizeDescription   string
         CountriesISO2      []string
+        AdditionalPeers    []domain.Peer
 }
 
 // CompleteDueStarsGiveaways завершает все активные розыгрыши звёзд с истёкшим
@@ -222,8 +227,8 @@ func (s *StarsPurchaseStore) CompleteDuePremiumGiveaways(ctx context.Context, no
         }
         rows, err := s.db.Query(ctx, `
 SELECT id, buyer_user_id, channel_id, launch_message_id, months, users,
-COALESCE(EXTRACT(epoch FROM created_at)::bigint, 0),
-only_new_subscribers, winners_are_visible, prize_description, countries_json
+COALESCE(EXTRACT(epoch FROM created_at)::bigint, 0), until_date,
+only_new_subscribers, winners_are_visible, prize_description, countries_json, purpose_json
 FROM premium_giveaways WHERE state='active' AND until_date <= $1 ORDER BY until_date, id LIMIT $2`, now, clampDrawLimit(limit))
         if err != nil {
                 return 0, fmt.Errorf("scan due premium giveaways: %w", err)
@@ -231,16 +236,24 @@ FROM premium_giveaways WHERE state='active' AND until_date <= $1 ORDER BY until_
         var pending []premiumGiveawayRow
         for rows.Next() {
                 var g premiumGiveawayRow
-                var launch, createdAt int64
-                var countries []byte
+                var launch, createdAt, until int64
+                var countries, purposeJSON []byte
                 if err := rows.Scan(&g.ID, &g.BuyerUserID, &g.ChannelID, &launch, &g.Months, &g.Users,
-                        &createdAt, &g.OnlyNewSubscribers, &g.WinnersAreVisible, &g.PrizeDescription, &countries); err != nil {
+                        &createdAt, &until, &g.OnlyNewSubscribers, &g.WinnersAreVisible, &g.PrizeDescription, &countries, &purposeJSON); err != nil {
                         rows.Close()
                         return 0, fmt.Errorf("scan premium giveaway: %w", err)
                 }
-                g.LaunchMessageID, g.CreatedAt = int(launch), int(createdAt)
+                g.LaunchMessageID, g.CreatedAt, g.UntilDate = int(launch), int(createdAt), int(until)
                 if len(countries) > 0 {
                         _ = json.Unmarshal(countries, &g.CountriesISO2)
+                }
+                // Раунд 62: дополнительные каналы/группы из purpose — обязательная
+                // подписка для участия и исключение их админов/владельца.
+                if len(purposeJSON) > 0 {
+                        var purpose domain.StarsGiveawayPurchase
+                        if json.Unmarshal(purposeJSON, &purpose) == nil {
+                                g.AdditionalPeers = purpose.AdditionalPeers
+                        }
                 }
                 pending = append(pending, g)
         }
@@ -301,15 +314,22 @@ WHERE cm.channel_id = $1 AND cm.status = $2 AND cm.role = $3 AND u.deleted_at IS
         if err := rows.Err(); err != nil {
                 return nil, err
         }
-        // Дополнительные каналы: участник должен состоять во всех обязательных.
+        // Дополнительные каналы: участник должен состоять во всех обязательных;
+        // админы и владелец добавленных каналов и групп не могут участвовать
+        // (раунд 62).
         if requireChannelJoin && len(channelIDs) > 1 {
                 filtered := candidates[:0]
                 for _, c := range candidates {
                         ok := true
                         for _, channelID := range channelIDs[1:] {
-                                var status string
-                                err := db.QueryRow(ctx, `SELECT status FROM channel_members WHERE channel_id=$1 AND user_id=$2`, channelID, c.UserID).Scan(&status)
+                                var role, status string
+                                err := db.QueryRow(ctx, `SELECT role,status FROM channel_members WHERE channel_id=$1 AND user_id=$2`, channelID, c.UserID).Scan(&role, &status)
                                 if err != nil || status != string(domain.ChannelMemberActive) {
+                                        ok = false
+                                        break
+                                }
+                                if role == string(domain.ChannelRoleCreator) || role == string(domain.ChannelRoleAdmin) {
+                                        // Админы и владелец добавленных каналов/групп не участвуют.
                                         ok = false
                                         break
                                 }
@@ -447,21 +467,27 @@ RETURNING balance`, w.UserID, perUserStars).Scan(&balance); err != nil {
                         return true, err
                 }
         }
-        // 2. Возврат невостребованных звёзд организатору (members < winners).
+        // 2. Возврат невостребованных звёзд владельцу главного канала
+        // (раунд 62: нераспределённые призы приходят владельцу канала без
+        // указания победителя).
         if unclaimed := int64(users-len(winners)) * perUserStars; unclaimed > 0 {
+                ownerID, ownerErr := s.channelOwnerID(ctx, channelID)
+                if ownerErr != nil {
+                        ownerID = buyerUserID // запасной вариант — организатор
+                }
                 refundTxnID := fmt.Sprintf("stars-giveaway-refund:%d", giveawayID)
                 if _, err := s.db.Exec(ctx, `
 INSERT INTO stars_balances (user_id,balance,granted,updated_at) VALUES($1,$2,true,now())
 ON CONFLICT (user_id) DO UPDATE SET balance=stars_balances.balance+EXCLUDED.balance, updated_at=now()`,
-                        buyerUserID, unclaimed); err != nil {
+                        ownerID, unclaimed); err != nil {
                         return true, fmt.Errorf("refund unclaimed stars: %w", err)
                 }
-                if _, err := insertStarsTxnPool(ctx, s.db, buyerUserID, unclaimed, domain.StarsReasonGiveawayRefund,
+                if _, err := insertStarsTxnPool(ctx, s.db, ownerID, unclaimed, domain.StarsReasonGiveawayRefund,
                         channelPeer, now, "", "", refundTxnID,
                         domain.StarsLedgerFlags{Refunded: true, GiveawayMsgID: launchMessageID}); err != nil {
                         return true, err
                 }
-                // Квитанция организатору: messageActionPrizeStars.unclaimed.
+                // Квитанция владельцу: messageActionPrizeStars.unclaimed.
                 media := &domain.MessageMedia{Kind: domain.MessageMediaKindService, ServiceAction: &domain.MessageServiceAction{
                         Kind: domain.MessageServiceActionPrizeStars,
                         PrizeStars: &domain.MessagePrizeStarsAction{
@@ -470,7 +496,7 @@ ON CONFLICT (user_id) DO UPDATE SET balance=stars_balances.balance+EXCLUDED.bala
                         },
                 }}
                 sendReq := domain.SendPrivateTextRequest{
-                        SenderUserID: domain.OfficialSystemUserID, RecipientUserID: buyerUserID,
+                        SenderUserID: domain.OfficialSystemUserID, RecipientUserID: ownerID,
                         RandomID: lifecycleCommandRandomID("giveaway-refund", giveawayID),
                         Date:     now, Media: media, OriginUserID: domain.OfficialSystemUserID,
                 }
@@ -478,17 +504,104 @@ ON CONFLICT (user_id) DO UPDATE SET balance=stars_balances.balance+EXCLUDED.bala
                         return true, err
                 }
         }
-        // 3. Итоги в канале (messageActionGiveawayResults).
-        results := domain.MessageGiveawayResultsAction{Stars: true, WinnersCount: len(winners), UnclaimedCount: users - len(winners)}
-        if _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
-                UserID: buyerUserID, ChannelID: channelID, RandomID: giveawayResultsRandomID(giveawayID), Date: now,
-                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService, ServiceAction: &domain.MessageServiceAction{
-                        Kind: domain.MessageServiceActionGiveawayResults, GiveawayResults: &results,
-                }},
-        }, channelSendTxHooks{}); err != nil {
+        // 3. Бусты каналу: yearly_boosts на год (раунд 62, см. документацию
+        // розыгрышей — канал получает yearly_boosts бустов на один год).
+        if err := s.grantGiveawayBoostSlots(ctx, channelID, launchMessageID,
+                purpose.YearlyBoosts, now+365*24*60*60, now); err != nil {
+                return true, err
+        }
+        // 4. Итоги в канале: messageMediaGiveawayResults (список победителей
+        // при winners_are_visible) + сервисное messageActionGiveawayResults.
+        if err := s.sendGiveawayResultsMessage(ctx, buyerUserID, channelID, launchMessageID,
+                purpose.WinnersAreVisible, winners, len(winners), users-len(winners),
+                0, stars, purpose.UntilDate, purpose.OnlyNewSubscribers,
+                len(purpose.AdditionalPeers), purpose.PrizeDescription, now); err != nil {
                 return true, err
         }
         return true, nil
+}
+
+// sendGiveawayLaunchMessage — сервисное сообщение messageActionGiveawayLaunch
+// о старте розыгрыша в главном канале/группе (раунд 62, см. дампы: launch
+// со stars=null для Premium и stars=сумма для звёздного). Best-effort:
+// ошибка не откатывает сам запуск (запуск уже совершён), но лог не ведётся
+// в store — вызывающий слой пишет в свои логи при необходимости.
+func (s *StarsPurchaseStore) sendGiveawayLaunchMessage(ctx context.Context, userID, channelID int64, stars int64, date int) error {
+        if s.channels == nil || channelID <= 0 || userID <= 0 {
+                return domain.ErrStarsPurchaseFormInvalid
+        }
+        _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
+                UserID: userID, ChannelID: channelID, Date: date,
+                RandomID: lifecycleCommandRandomID("giveaway-launch", channelID, stars, date),
+                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
+                        ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiveawayLaunch,
+                                GiveawayLaunch: &domain.MessageGiveawayLaunchAction{Stars: stars}}},
+        }, channelSendTxHooks{})
+        return err
+}
+
+// sendGiveawayResultsMessage — итоговое сообщение розыгрыша:
+// messageMediaGiveawayResults (ответ на карточку запуска, winners — только
+// при winners_are_visible) + компактное сервисное messageActionGiveawayResults
+// (счётчики — как в дампах раунда 62).
+func (s *StarsPurchaseStore) sendGiveawayResultsMessage(ctx context.Context, userID, channelID int64, launchMsgID int, visible bool, winners []winnerCandidate, winnersCount, unclaimedCount int, months int, stars int64, untilDate int, onlyNew bool, additionalCount int, prizeDescription string, date int) error {
+        if s.channels == nil || channelID <= 0 {
+                return domain.ErrStarsPurchaseFormInvalid
+        }
+        winnerIDs := make([]int64, 0, len(winners))
+        for _, w := range winners {
+                winnerIDs = append(winnerIDs, w.UserID)
+        }
+        results := domain.MessageGiveawayResults{
+                ChannelID: channelID, LaunchMsgID: launchMsgID,
+                WinnersCount: winnersCount, UnclaimedCount: unclaimedCount,
+                UntilDate: untilDate, OnlyNewSubscribers: onlyNew,
+                AdditionalPeersCount: additionalCount, Months: months, Stars: stars,
+                PrizeDescription: prizeDescription,
+        }
+        if visible {
+                results.Winners = winnerIDs
+        }
+        if _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
+                UserID: userID, ChannelID: channelID,
+                RandomID: giveawayResultsRandomID(int64(launchMsgID)), Date: date,
+                ReplyTo: &domain.MessageReply{MessageID: launchMsgID, Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}},
+                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindGiveawayResults, GiveawayResults: &results},
+        }, channelSendTxHooks{}); err != nil {
+                return err
+        }
+        _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
+                UserID: userID, ChannelID: channelID,
+                RandomID: lifecycleCommandRandomID("giveaway-results", channelID, launchMsgID), Date: date,
+                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService, ServiceAction: &domain.MessageServiceAction{
+                        Kind: domain.MessageServiceActionGiveawayResults,
+                        GiveawayResults: &domain.MessageGiveawayResultsAction{
+                                Stars: stars > 0, WinnersCount: winnersCount, UnclaimedCount: unclaimedCount,
+                        }},
+        }}, channelSendTxHooks{})
+        return err
+}
+
+// grantGiveawayBoostSlots — выдаёт каналу бусты от розыгрыша (раунд 62:
+// «от розыгрыша канал получает указанное количество бустов»). count слотов
+// канала создаются от имени системного аккаунта 777000 с флагом giveaway
+// и привязкой к сообщению запуска; expires — срок действия бустов.
+func (s *StarsPurchaseStore) grantGiveawayBoostSlots(ctx context.Context, channelID int64, launchMsgID int, count int, expires int, now int) error {
+        if count <= 0 {
+                return nil
+        }
+        const systemSlotBase = 100001
+        for i := 0; i < count; i++ {
+                slot := domain.PremiumBoostSlot{
+                        UserID: domain.OfficialSystemUserID, Slot: systemSlotBase + i,
+                        Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: channelID},
+                        Date: now, Expires: expires, Giveaway: true, GiveawayMsgID: launchMsgID,
+                }
+                if err := upsertPremiumBoostSlot(ctx, s.db, slot); err != nil {
+                        return fmt.Errorf("grant giveaway boost slot %d: %w", i, err)
+                }
+        }
+        return nil
 }
 
 func giveawayResultsRandomID(giveawayID int64) int64 {
@@ -513,18 +626,30 @@ func (s *StarsPurchaseStore) completePremiumGiveaway(ctx context.Context, g prem
                 return true, err
         }
         channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: g.ChannelID}
-        candidates, err := s.eligibleGiveawayMembers(ctx, s.db, []int64{g.ChannelID}, g.CreatedAt,
-                g.OnlyNewSubscribers, g.CountriesISO2, false)
+        // Раунд 62: участники — с проверкой подписки на дополнительные
+        // каналы/группы; админы и владелец добавленных каналов не участвуют.
+        participantChannels := []int64{g.ChannelID}
+        for _, peer := range g.AdditionalPeers {
+                if peer.ID > 0 && peer.Type == domain.PeerTypeChannel {
+                        participantChannels = append(participantChannels, peer.ID)
+                }
+        }
+        candidates, err := s.eligibleGiveawayMembers(ctx, s.db, participantChannels, g.CreatedAt,
+                g.OnlyNewSubscribers, g.CountriesISO2, true)
         if err != nil {
                 return true, err
         }
         winners := pickRandomWinners(candidates, g.Users)
-        // 1. Гифткод + сервисное сообщение каждому победителю.
+        // 1. Гифткод + сервисное сообщение каждому победителю: в параметрах
+        // кода — отправитель (главный канал), получатель (победитель),
+        // основание (сообщение о розыгрыше) и дата начала розыгрыша
+        // (CreatedAt = g.CreatedAt, раунд 62).
         for _, w := range winners {
                 code := domain.GiftCode{
                         Slug: NewGiftCodeSlug(), CreatorUserID: g.BuyerUserID, ChannelID: g.ChannelID,
                         GiveawayMsgID: g.LaunchMessageID, Months: months, Days: days,
                         ViaGiveaway: true, Source: domain.GiftCodeSourceGiveaway, Status: domain.GiftCodeStatusActive,
+                        CreatedAt: g.CreatedAt,
                 }
                 created, err := NewGiftCodesStore(s.db).CreateGiftCode(ctx, code)
                 if err != nil {
@@ -546,13 +671,14 @@ func (s *StarsPurchaseStore) completePremiumGiveaway(ctx context.Context, g prem
                         return true, err
                 }
         }
-        // 2. Невостребованные призы — гифткоды владельцу канала.
+        // 2. Невостребованные призы — гифткоды владельцу канала без указания
+        // победителя (unclaimed), раунд 62.
         for i := len(winners); i < g.Users; i++ {
                 code := domain.GiftCode{
                         Slug: NewGiftCodeSlug(), CreatorUserID: g.BuyerUserID, ChannelID: g.ChannelID,
                         GiveawayMsgID: g.LaunchMessageID, Months: months, Days: days,
                         ViaGiveaway: true, Unclaimed: true, Source: domain.GiftCodeSourceGiveaway,
-                        Status: domain.GiftCodeStatusActive,
+                        Status: domain.GiftCodeStatusActive, CreatedAt: g.CreatedAt,
                 }
                 created, err := NewGiftCodesStore(s.db).CreateGiftCode(ctx, code)
                 if err != nil {
@@ -574,17 +700,122 @@ func (s *StarsPurchaseStore) completePremiumGiveaway(ctx context.Context, g prem
                         return true, err
                 }
         }
-        // 3. Итоги в канале.
-        results := domain.MessageGiveawayResultsAction{WinnersCount: len(winners), UnclaimedCount: g.Users - len(winners)}
-        if _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
-                UserID: ownerID, ChannelID: g.ChannelID, RandomID: giveawayResultsRandomID(g.ID), Date: now,
-                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService, ServiceAction: &domain.MessageServiceAction{
-                        Kind: domain.MessageServiceActionGiveawayResults, GiveawayResults: &results,
-                }},
-        }, channelSendTxHooks{}); err != nil {
+        // 3. Бусты каналу: giveaway_boosts_per_premium (4) буста от каждого
+        // победителя на срок призовой подписки (раунд 62, документация
+        // розыгрышей: канал из boost_peer получает giveaway_boosts_per_premium
+        // бустов от каждого победителя).
+        durationSeconds := days * 24 * 60 * 60
+        if durationSeconds < 30*24*60*60 {
+                durationSeconds = 30 * 24 * 60 * 60
+        }
+        if err := s.grantGiveawayBoostSlots(ctx, g.ChannelID, g.LaunchMessageID,
+                len(winners)*domain.GiveawayBoostsPerPremium, now+durationSeconds, now); err != nil {
+                return true, err
+        }
+        // 4. Итоги в канале: messageMediaGiveawayResults (победители — только
+        // при winners_are_visible) + сервисное messageActionGiveawayResults.
+        if err := s.sendGiveawayResultsMessage(ctx, ownerID, g.ChannelID, g.LaunchMessageID,
+                g.WinnersAreVisible, winners, len(winners), g.Users-len(winners),
+                months, 0, g.UntilDate, g.OnlyNewSubscribers,
+                len(g.AdditionalPeers), g.PrizeDescription, now); err != nil {
                 return true, err
         }
         return true, nil
+}
+
+// getPremiumGiveawayInfo — payments.getGiveawayInfo для розыгрышей Premium
+// (раунд 62: «Подробнее» и проверка выполненных условий по нажатию на
+// сообщение розыгрыша). Тот же набор правил, что и у звёздных розыгрышей:
+// подписка на главный и дополнительные каналы, только новые подписчики,
+// страны; админы и владелец каналов не участвуют.
+func (s *StarsPurchaseStore) getPremiumGiveawayInfo(ctx context.Context, viewerUserID, channelID int64, messageID, date int) (domain.StarsGiveawayInfo, error) {
+        if s == nil || s.db == nil {
+                return domain.StarsGiveawayInfo{}, domain.ErrStarsPurchaseFormInvalid
+        }
+        var purposeJSON, countriesJSON []byte
+        var state string
+        var startDate, untilDate int64
+        var onlyNew bool
+        err := s.db.QueryRow(ctx, `
+SELECT purpose_json, countries_json, state,
+COALESCE(EXTRACT(epoch FROM created_at)::bigint, 0), until_date, only_new_subscribers
+FROM premium_giveaways WHERE channel_id=$1 AND launch_message_id=$2`, channelID, messageID).
+                Scan(&purposeJSON, &countriesJSON, &state, &startDate, &untilDate, &onlyNew)
+        if errors.Is(err, pgx.ErrNoRows) {
+                return domain.StarsGiveawayInfo{}, domain.ErrMessageIDInvalid
+        }
+        if err != nil {
+                return domain.StarsGiveawayInfo{}, fmt.Errorf("load premium giveaway info: %w", err)
+        }
+        info := domain.StarsGiveawayInfo{StartDate: int(startDate)}
+        if state == "cancelled" {
+                return info, nil
+        }
+        if state != "active" || date >= int(untilDate) {
+                info.PreparingResults = true
+                return info, nil
+        }
+        channels := []int64{channelID}
+        if len(purposeJSON) > 0 {
+                var purpose domain.StarsGiveawayPurchase
+                if json.Unmarshal(purposeJSON, &purpose) == nil {
+                        for _, peer := range purpose.AdditionalPeers {
+                                if peer.ID > 0 && peer.Type == domain.PeerTypeChannel {
+                                        channels = append(channels, peer.ID)
+                                }
+                        }
+                }
+        }
+        for _, requiredChannelID := range channels {
+                var role, status string
+                var joinedAt int
+                err := s.db.QueryRow(ctx, `
+SELECT role,status,COALESCE(joined_at,0) FROM channel_members WHERE channel_id=$1 AND user_id=$2`, requiredChannelID, viewerUserID).
+                        Scan(&role, &status, &joinedAt)
+                if errors.Is(err, pgx.ErrNoRows) {
+                        return info, nil
+                }
+                if err != nil {
+                        return domain.StarsGiveawayInfo{}, fmt.Errorf("load giveaway participant membership: %w", err)
+                }
+                if status != string(domain.ChannelMemberActive) {
+                        return info, nil
+                }
+                if role == string(domain.ChannelRoleCreator) || role == string(domain.ChannelRoleAdmin) {
+                        // Админы и владелец каналов розыгрыша не участвуют.
+                        info.AdminDisallowedChatID = requiredChannelID
+                        return info, nil
+                }
+                if onlyNew && joinedAt > 0 && joinedAt <= int(startDate) {
+                        info.JoinedTooEarlyDate = joinedAt
+                        return info, nil
+                }
+        }
+        if len(countriesJSON) > 0 {
+                var countries []string
+                _ = json.Unmarshal(countriesJSON, &countries)
+                if len(countries) > 0 {
+                        var country string
+                        if err := s.db.QueryRow(ctx, `
+SELECT COALESCE((SELECT cc.iso2 FROM country_codes cc WHERE cc.country_code=u.country_code ORDER BY cc.id LIMIT 1),'')
+FROM users u WHERE u.id=$1`, viewerUserID).Scan(&country); err != nil {
+                                return domain.StarsGiveawayInfo{}, fmt.Errorf("load giveaway participant country: %w", err)
+                        }
+                        allowed := false
+                        for _, candidate := range countries {
+                                if candidate == country {
+                                        allowed = true
+                                        break
+                                }
+                        }
+                        if !allowed {
+                                info.DisallowedCountry = country
+                                return info, nil
+                        }
+                }
+        }
+        info.Participating = true
+        return info, nil
 }
 
 // channelOwnerID возвращает создателя канала (получателя невостребованных призов).
