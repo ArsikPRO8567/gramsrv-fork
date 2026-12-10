@@ -1126,10 +1126,15 @@ type GrantPremiumRequest struct {
         // сообщения/выдачи, режимы гифткода и приза (подписка по-прежнему
         // прибавляется к действующей — GrantPremiumEntitlement стартует от
         // max(now, premium_expires_at)).
-        RecipientUserID int64 `json:"recipient_user_id,omitempty"` // 0 = UserID
-        SenderUserID    int64 `json:"sender_user_id,omitempty"`    // 0 = 777000
-        AsGiftcode      bool  `json:"as_giftcode,omitempty"`
-        AsPrize         bool  `json:"as_prize,omitempty"`
+        // Раунд 64: типы пиров строк «от» и «для» ("user"/"channel") — пиры
+        // переносятся в данные гифткода (checkedGiftCode from_id/to_id); канал в
+        // поле «от» допустим только для гифткода (as_giftcode/as_prize).
+        RecipientUserID int64  `json:"recipient_user_id,omitempty"` // 0 = UserID
+        SenderUserID    int64  `json:"sender_user_id,omitempty"`    // 0 = 777000
+        RecipientPeer   string `json:"recipient_peer_type,omitempty"`
+        SenderPeer      string `json:"sender_peer_type,omitempty"`
+        AsGiftcode      bool   `json:"as_giftcode,omitempty"`
+        AsPrize         bool   `json:"as_prize,omitempty"`
 }
 
 type RefundPremiumRequest struct {
@@ -1778,34 +1783,67 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                 // (прямая или через активацию гифткода) прибавляет срок к
                 // действующей подписке получателя.
                 recipientID := req.UserID
+                // Раунд 64: типы пиров строк «от» и «для» (user/channel).
+                recipientPeerType := adminGiftPeerType(req.RecipientPeer)
+                senderPeerType := adminGiftPeerType(req.SenderPeer)
+                // Раунд 64: канал-получатель — в поле получателя пишется id канала;
+                // пользовательский поиск в этом случае не выполняется.
+                codeToID := req.UserID
                 if req.RecipientUserID > 0 && req.RecipientUserID != req.UserID {
-                        recipient, rfound, rerr := s.users.AdminUser(ctx, req.RecipientUserID)
-                        if rerr != nil {
-                                return CommandResult{}, rerr
+                        codeToID = req.RecipientUserID
+                }
+                if recipientPeerType == domain.PremiumPeerChannel {
+                        if _, cerr := s.adminChannelExists(ctx, codeToID); cerr != nil {
+                                return CommandResult{}, cerr
                         }
-                        if !rfound {
-                                return CommandResult{}, domain.ErrUserNotFound
+                        details["recipient_peer_type"] = "channel"
+                        details["recipient_peer_id"] = codeToID
+                        recipientID = codeToID
+                } else {
+                        recipientID = codeToID
+                        if codeToID != req.UserID {
+                                recipient, rfound, rerr := s.users.AdminUser(ctx, codeToID)
+                                if rerr != nil {
+                                        return CommandResult{}, rerr
+                                }
+                                if !rfound {
+                                        return CommandResult{}, domain.ErrUserNotFound
+                                }
+                                if recipient.Bot {
+                                        return CommandResult{}, domain.ErrPremiumBotUnsupported
+                                }
+                                details["recipient_user_id"] = recipientID
                         }
-                        if recipient.Bot {
-                                return CommandResult{}, domain.ErrPremiumBotUnsupported
-                        }
-                        recipientID = req.RecipientUserID
-                        details["recipient_user_id"] = recipientID
                 }
                 senderID := domain.OfficialSystemUserID
+                codeFromID := int64(0)
                 if req.SenderUserID > 0 && req.SenderUserID != domain.OfficialSystemUserID {
-                        sender, sfound, serr := s.users.AdminUser(ctx, req.SenderUserID)
-                        if serr != nil {
-                                return CommandResult{}, serr
+                        if senderPeerType == domain.PremiumPeerChannel {
+                                // Раунд 64: канал в поле «от» — пира уходит в данные
+                                // гифткода (checkedGiftCode.from_id, «От»); приватное
+                                // сервисное сообщение всё равно уходит от 777000.
+                                if _, serr := s.adminChannelExists(ctx, req.SenderUserID); serr != nil {
+                                        return CommandResult{}, serr
+                                }
+                                details["sender_peer_type"] = "channel"
+                                codeFromID = req.SenderUserID
+                        } else {
+                                sender, sfound, serr := s.users.AdminUser(ctx, req.SenderUserID)
+                                if serr != nil {
+                                        return CommandResult{}, serr
+                                }
+                                if !sfound {
+                                        return CommandResult{}, domain.ErrUserNotFound
+                                }
+                                if sender.Bot {
+                                        return CommandResult{}, fmt.Errorf("sender_user_id must be a user account")
+                                }
+                                senderID = req.SenderUserID
+                                codeFromID = req.SenderUserID
                         }
-                        if !sfound {
-                                return CommandResult{}, domain.ErrUserNotFound
-                        }
-                        if sender.Bot {
-                                return CommandResult{}, fmt.Errorf("sender_user_id must be a user account")
-                        }
-                        senderID = req.SenderUserID
-                        details["sender_user_id"] = senderID
+                        details["sender_user_id"] = req.SenderUserID
+                } else if senderPeerType == domain.PremiumPeerChannel {
+                        return CommandResult{}, fmt.Errorf("sender_peer_type=channel requires sender_user_id")
                 }
                 var updated domain.User
                 durationDays := req.Months * 30
@@ -1832,11 +1870,24 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                                 if req.AsGiftcode || req.AsPrize {
                                         // Раунд 62: гифткод вместо прямой выдачи; as_prize
                                         // добавляет полную цену приза в messageActionGiftCode.
+                                        // Раунд 64: пиры «от»/«для» (user/channel) уходят в
+                                        // данные гифткода (checkedGiftCode from_id/to_id).
+                                        codeFromType := domain.PremiumPeerUser
+                                        if senderPeerType == domain.PremiumPeerChannel && codeFromID > 0 {
+                                                codeFromType = domain.PremiumPeerChannel
+                                        }
+                                        codeToType := domain.PremiumPeerUser
+                                        if recipientPeerType == domain.PremiumPeerChannel && codeToID > 0 {
+                                                codeToType = domain.PremiumPeerChannel
+                                        }
                                         code, cerr := s.premium.CreateGiftCode(ctx, domain.PremiumGiftCodeCreateRequest{
                                                 Months: req.Months, DurationDays: durationDays, CreatedBy: actorID,
                                                 ActorUserID: actorID, Date: int(s.now().Unix()),
-                                                CommandKey:  strings.TrimSpace(req.CommandID),
-                                                Reason:      req.Reason,
+                                                CommandKey: strings.TrimSpace(req.CommandID),
+                                                Reason: req.Reason,
+                                                FromPeerType: codeFromType, FromPeerID: codeFromID,
+                                                ToPeerType: codeToType, ToPeerID: codeToID,
+                                                AsPrize: req.AsPrize,
                                         })
                                         if cerr != nil {
                                                 return CommandResult{}, cerr
@@ -1876,18 +1927,25 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                         var gerr error
                         if req.AsGiftcode || req.AsPrize {
                                 action := domain.MessageGiftCodeAction{
-                                        // Раунд 61: дни проектируются диапазоном месяцев
-                                        // (1-5 зелёный / 6-11 синий / 12+ красный вариант
-                                        // стикера подарка). Реальная длительность кода
-                                        // остаётся в записи гифткода.
-                                        Days: domain.PremiumGiftStickerDays(req.Months),
+                                        // Раунд 64: дни точные (months*30 или дни плана) —
+                                        // клиент рисует текст («7 месяцев») и вариант подарка
+                                        // (1-5 зелёный «2», 6-11 синий «3», 12+ красный «4»).
+                                        Days: durationDays,
                                         Slug: giftSlug,
                                 }
                                 if req.AsPrize {
+                                        // Раунд 62/64: призовое сообщение — полная цена
+                                        // (currency/amount/crypto-пара) и via_giveaway:
+                                        // клиент рисует «Подарочную ссылку» и в сообщении,
+                                        // и при открытии ссылки.
                                         action.Currency = "USD"
                                         action.Amount = domain.GiftTonUsdCents(nanoton)
                                         action.CryptoCurrency = "TON"
                                         action.CryptoAmount = nanoton
+                                        action.ViaGiveaway = true
+                                        if senderPeerType == domain.PremiumPeerChannel && req.SenderUserID > 0 {
+                                                action.BoostPeer = domain.Peer{Type: domain.PeerTypeChannel, ID: req.SenderUserID}
+                                        }
                                 }
                                 gerr = s.giftMessages.SendSystemGiftCodeServiceMessage(ctx, senderID, recipientID,
                                         strings.TrimSpace(req.CommandID), action, int(s.now().Unix()))
@@ -1895,7 +1953,7 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                                 gerr = s.giftMessages.SendSystemGiftPremiumServiceMessage(ctx, senderID, recipientID,
                                         strings.TrimSpace(req.CommandID), domain.MessageGiftPremiumAction{
                                                 Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
-                                                Days:           domain.PremiumGiftStickerDays(req.Months),
+                                                Days:           durationDays,
                                                 CryptoCurrency: "TON", CryptoAmount: nanoton,
                                         }, int(s.now().Unix()))
                         }
@@ -1909,6 +1967,38 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                 }
                 return CommandResult{Message: msg, Details: details}, nil
         })
+}
+
+// adminGiftPeerType нормализует строковый тип пира «от»/«для» из админ-API:
+// "channel" → канал, любое другое значение (включая пустое) → пользователь.
+func adminGiftPeerType(raw string) domain.PremiumGiftPeerType {
+        if strings.EqualFold(strings.TrimSpace(raw), string(domain.PremiumPeerChannel)) {
+                return domain.PremiumPeerChannel
+        }
+        return domain.PremiumPeerUser
+}
+
+// giftPeerID — id пира гифткода (пользователь или канал).
+func giftPeerID(peerType domain.PremiumGiftPeerType, id int64) int64 {
+        if peerType == domain.PremiumPeerChannel {
+                return id
+        }
+        return id
+}
+
+// adminChannelExists проверяет существование канала для типов пиров гифткода.
+func (s *Service) adminChannelExists(ctx context.Context, channelID int64) (domain.Channel, error) {
+        if s == nil || s.channels == nil {
+                return domain.Channel{}, fmt.Errorf("admin channels dependency is not configured")
+        }
+        if channelID <= 0 {
+                return domain.Channel{}, fmt.Errorf("channel id is required for channel peers")
+        }
+        ch, err := s.channels.GetChannelByID(ctx, channelID)
+        if err != nil {
+                return domain.Channel{}, err
+        }
+        return ch, nil
 }
 
 func (s *Service) RefundPremium(ctx context.Context, req RefundPremiumRequest) (CommandResult, error) {

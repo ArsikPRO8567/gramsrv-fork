@@ -53,7 +53,14 @@ func (r *Router) onAccountGetThemes(ctx context.Context, req *tg.AccountGetTheme
 	if err != nil {
 		return nil, internalErr()
 	}
-	if req != nil && req.GetHash() == hash {
+	// Раунд 64: themesNotModified отдаётся ТОЛЬКО при ненулевом hash клиента
+	// и непустом списке тем сервера. Клиент с пустым локальным кешем тем
+	// (hash=0 или «hash сохранён, но список потерян») на notModified не
+	// восстанавливает список и повторяет account.getThemes бесконечно —
+	// в логах это выглядело как шторм getThemes (431 запрос за 3 минуты)
+	// при открытии настроек канала. Полный ответ после первого запроса
+	// кешируется клиентом, и цикл прекращается.
+	if req != nil && req.GetHash() != 0 && len(themes) > 0 && req.GetHash() == hash {
 		return &tg.AccountThemesNotModified{}, nil
 	}
 	return &tg.AccountThemes{Hash: hash, Themes: themes}, nil

@@ -1336,6 +1336,7 @@ func run(logger *zap.Logger) error {
                 RtmpIngestURL:            cfg.LiveStreamRtmpURL,
                 PublicBaseURL:            cfg.PublicBaseURL,
                 PaymentTokenizeURL:       cfg.PaymentTokenizeURL,
+                PaymentsBaseURL:          cfg.PaymentsBaseURL,
                 UpdatePublicURL:          cfg.UpdatePublicURL,
                 PublicAppScheme:          cfg.PublicAppScheme,
                 PublicAppLinkBase:        cfg.PublicAppLinkBase,

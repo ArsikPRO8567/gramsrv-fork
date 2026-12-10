@@ -273,17 +273,48 @@ func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCh
         // Раунд 62: статус подарочной ссылки (payments.checkGiftCode) несёт
         // отправителя (from_id — создатель кода), нормализованные дни стикера
         // и дату выдачи; активированные коды — to_id/used_date.
+        // Раунд 64: from_id/to_id — типизированные пиры «от»/«для» (пользователь
+        // или канал; канал уходит в chats), точные дни (months*30 без диапазонов)
+        // и via_giveaway для кодов-призов (as_prize → интерфейс «Подарочная
+        // ссылка», скрин 2; персональные коды — «Вам подарили», скрин 1).
         if r.deps.Premium != nil {
                 if premiumCode, found, findErr := r.deps.Premium.GiftCode(ctx, req.Slug); findErr == nil && found && premiumCode.Slug == req.Slug {
+                        days := premiumCode.DurationDays
+                        if days <= 0 {
+                                days = domain.PremiumGiftStickerDays(premiumCode.Months)
+                        }
                         out := &tg.PaymentsCheckedGiftCode{
-                                Date: premiumCode.CreatedAt, Days: domain.PremiumGiftStickerDays(premiumCode.Months),
+                                Date: premiumCode.CreatedAt, Days: days,
                                 Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
                         }
+                        if premiumCode.AsPrize {
+                                out.ViaGiveaway = true
+                        }
                         users := premiumGiftCodeUsers(premiumCode, userID)
-                        if premiumCode.CreatedBy > 0 {
+                        fromPeer := domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.FromPeerID}
+                        if premiumCode.FromPeerType == domain.PremiumPeerChannel {
+                                fromPeer.Type = domain.PeerTypeChannel
+                        }
+                        if fromPeer.ID > 0 {
+                                out.SetFromID(tgPeer(fromPeer))
+                                chat, chatOK := r.giftCodeChatProjection(ctx, userID, fromPeer)
+                                if chatOK {
+                                        out.Chats = append(out.Chats, chat)
+                                } else if fromPeer.Type == domain.PeerTypeUser && !containsUserID(users, fromPeer.ID) {
+                                        users = append(users, fromPeer.ID)
+                                }
+                        } else if premiumCode.CreatedBy > 0 {
                                 out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.CreatedBy}))
                                 if !containsUserID(users, premiumCode.CreatedBy) {
                                         users = append(users, premiumCode.CreatedBy)
+                                }
+                        }
+                        // to_id по схеме — только id пользователя; назначенный
+                        // получатель-канал отображается клиентом пустой строкой «Кому».
+                        if premiumCode.ToPeerID > 0 && premiumCode.ToPeerType == domain.PremiumPeerUser {
+                                out.SetToID(premiumCode.ToPeerID)
+                                if !containsUserID(users, premiumCode.ToPeerID) {
+                                        users = append(users, premiumCode.ToPeerID)
                                 }
                         }
                         if premiumCode.RedeemedBy > 0 {
@@ -425,4 +456,22 @@ func containsUserID(ids []int64, id int64) bool {
                 }
         }
         return false
+}
+
+// giftCodeChatProjection проецирует пира «от» гифткода в вектор chats
+// (пользователи уходят в users — возвращается false; каналы — полноценный
+// объект tg.Channel, иначе клиент не сможет отрисовать строку «От» в
+// «Подарочной ссылке»). best-effort: недоступный канал даёт false.
+func (r *Router) giftCodeChatProjection(ctx context.Context, userID int64, peer domain.Peer) (tg.ChatClass, bool) {
+        if peer.ID <= 0 {
+                return nil, false
+        }
+        if peer.Type != domain.PeerTypeChannel || r.deps.Channels == nil {
+                return nil, false
+        }
+        view, err := r.deps.Channels.GetChannel(ctx, userID, peer.ID)
+        if err != nil {
+                return nil, false
+        }
+        return tgChannelChatForView(userID, view), true
 }

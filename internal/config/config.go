@@ -114,6 +114,13 @@ type Config struct {
         // PaymentTokenizeURL (раунд 59) — публичный HTTPS-корень клиентской
         // токенизации карт; пусто → PublicBaseURL. См. internal/rpc Config.
         PaymentTokenizeURL string
+        // PaymentsBaseURL (раунд 64) — корень ЛОКАЛЬНОГО/отдельного платёжного
+        // сервера (https://corefork.telegram.org/api#telegram-payments).
+        // Все клиентские платёжные URL (tokenize_url нативного ввода карты и
+        // веб-чекаут /payments/dev-stars) строятся от него; пусто → откат на
+        // PaymentTokenizeURL, затем на PublicBaseURL. Локально достаточно
+        // http://<LAN-IP>:<порт> — схема http допустима.
+        PaymentsBaseURL string
         // PublicAppName 是公开落地页展示的产品名，不参与协议路由。
         PublicAppName string
         // PublicLinkWebAddr 是公开链接落地页监听地址；为空关闭。
@@ -706,6 +713,15 @@ func Load() (Config, error) {
                         return Config{}, fmt.Errorf("TELESRV_PAYMENT_TOKENIZE_URL: %w", err)
                 }
         }
+        // Раунд 64: TELESRV_PAYMENTS_BASE_URL — корень локального платёжного
+        // сервера; пусто → платёжные URL строятся от PaymentTokenizeURL/PublicBaseURL.
+        paymentsBaseURL := ""
+        if raw := strings.TrimSpace(envAllowEmptyOr("TELESRV_PAYMENTS_BASE_URL", "")); raw != "" {
+                paymentsBaseURL, err = links.ValidateBaseURL(raw)
+                if err != nil {
+                        return Config{}, fmt.Errorf("TELESRV_PAYMENTS_BASE_URL: %w", err)
+                }
+        }
         publicAppName, err := links.ValidateAppName(envOr("TELESRV_PUBLIC_APP_NAME", brandConfig.ProductName))
         if err != nil {
                 return Config{}, fmt.Errorf("TELESRV_PUBLIC_APP_NAME: %w", err)
@@ -785,6 +801,7 @@ func Load() (Config, error) {
                 PublicAppLinkBase:                    publicAppLinkBase,
                 PublicWebBaseURL:                     publicWebBaseURL,
                 PaymentTokenizeURL:                   paymentTokenizeURL,
+                PaymentsBaseURL:                      paymentsBaseURL,
                 PublicAppName:                        publicAppName,
                 PublicLinkWebAddr:                    envAllowEmptyOr("TELESRV_PUBLIC_LINK_WEB_ADDR", ""),
                 TelegramLoginEnabled:                 envBoolOr("TELESRV_TELEGRAM_LOGIN_ENABLE", false),

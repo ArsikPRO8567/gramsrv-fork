@@ -257,14 +257,13 @@ func (s *Service) premiumBotGiftCode(ctx context.Context, userID int64, months i
                 return botReply{Text: locale.text("Не удалось выпустить гифткод. Попробуйте позже.", "Failed to issue the gift code. Try again later.")}
         }
         // Сервисное сообщение с гифткодом: клиент рисует подарок-стикер
-        // (цвет по months — раунд 61: дни нормализуются диапазоном
-        // PremiumGiftStickerDays, 1-5 зелёный / 6-11 синий / 12+ красный)
-        // и кнопку активации t.me/giftcode/<slug>. Реальная длительность кода
-        // остаётся в записи (code.Days).
+        // по точному сроку (раунд 64: дни = месяцы×30 без нормализации;
+        // 1-5 зелёный «2», 6-11 синий «3», 12+ красный «4») и кнопку
+        // активации t.me/giftcode/<slug>. Реальная длительность кода — code.Days.
         s.sendServiceBotReply(ctx, s.premium.BotUserID(), userID, botReply{
                 Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
                         ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftCode,
-                                GiftCode: &domain.MessageGiftCodeAction{Days: domain.PremiumGiftStickerDays(months), Slug: code.Slug}}},
+                                GiftCode: &domain.MessageGiftCodeAction{Days: days, Slug: code.Slug}}},
         })
         return botReply{Text: locale.text(
                 fmt.Sprintf("Гифткод Telegram Premium на %s выпущен.\nАктивируйте его в Premium-разделе или передайте другому пользователю: https://t.me/giftcode/%s (проверка статуса — payments.checkGiftCode, активация — payments.applyGiftCode).", plan.Label, code.Slug),

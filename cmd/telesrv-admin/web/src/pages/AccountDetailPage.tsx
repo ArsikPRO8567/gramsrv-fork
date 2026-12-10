@@ -23,6 +23,11 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
   // Раунд 62: настраиваемая выдача premium — отправитель/получатель, гифткод/приз.
   const [premiumSender, setPremiumSender] = useState("");
   const [premiumRecipient, setPremiumRecipient] = useState("");
+  // Раунд 64: настройка типов пира строк «от» и «для» гифткода —
+  // каждый либо пользователь, либо канал; переносятся в данные гифткода
+  // (payments.checkedGiftCode from_id/to_id).
+  const [premiumSenderPeerType, setPremiumSenderPeerType] = useState<"user" | "channel">("user");
+  const [premiumRecipientPeerType, setPremiumRecipientPeerType] = useState<"user" | "channel">("user");
   const [premiumAsGiftcode, setPremiumAsGiftcode] = useState(false);
   const [premiumAsPrize, setPremiumAsPrize] = useState(false);
   const [freezeUntil, setFreezeUntil] = useState(() => toDateTimeLocal(new Date(Date.now() + 7 * 86400_000)));
@@ -192,6 +197,32 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 placeholder={String(account.ID)}
               />
             </label>
+            {/* Раунд 64: отдельный блок настройки типов пира «от»/«для». */}
+            <div className="peer-types-block">
+              <div className="dock-title">{t("account.premiumPeerTypes")}</div>
+              <label className="duration-field">
+                <span>{t("account.premiumSenderPeerType")}</span>
+                <select
+                  aria-label={t("account.premiumSenderPeerType")}
+                  value={premiumSenderPeerType}
+                  onChange={(event) => setPremiumSenderPeerType(event.target.value === "channel" ? "channel" : "user")}
+                >
+                  <option value="user">{t("account.premiumPeerUser")}</option>
+                  <option value="channel">{t("account.premiumPeerChannel")}</option>
+                </select>
+              </label>
+              <label className="duration-field">
+                <span>{t("account.premiumRecipientPeerType")}</span>
+                <select
+                  aria-label={t("account.premiumRecipientPeerType")}
+                  value={premiumRecipientPeerType}
+                  onChange={(event) => setPremiumRecipientPeerType(event.target.value === "channel" ? "channel" : "user")}
+                >
+                  <option value="user">{t("account.premiumPeerUser")}</option>
+                  <option value="channel">{t("account.premiumPeerChannel")}</option>
+                </select>
+              </label>
+            </div>
             <label className="check-field">
               <input
                 type="checkbox"
@@ -219,6 +250,8 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                   months: toInt(months),
                   sender_user_id: toInt(premiumSender) || undefined,
                   recipient_user_id: toInt(premiumRecipient) || undefined,
+                  sender_peer_type: premiumSenderPeerType === "channel" ? "channel" : undefined,
+                  recipient_peer_type: premiumRecipientPeerType === "channel" ? "channel" : undefined,
                   as_giftcode: premiumAsGiftcode || undefined,
                   as_prize: premiumAsPrize || undefined,
                 })}

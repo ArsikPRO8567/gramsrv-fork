@@ -150,13 +150,16 @@ func (r *Router) paymentsServicerBotID() int64 {
 const paymentTokenizePath = "/x.smart-glocal.com/cds/v1/tokenize/card"
 
 // paymentTokenizeBaseURL — публичный HTTPS-корень токенизации:
-// cfg.PaymentTokenizeURL, иначе cfg.PublicBaseURL. Пусто (не задано) — "".
+// cfg.PaymentsBaseURL (раунд 64: локальный платёжный сервер,
+// TELESRV_PAYMENTS_BASE_URL), иначе cfg.PaymentTokenizeURL, иначе
+// cfg.PublicBaseURL. Пусто (не задано) — "".
 func (r *Router) paymentTokenizeBaseURL() string {
-        root := strings.TrimRight(strings.TrimSpace(r.cfg.PaymentTokenizeURL), "/")
-        if root == "" {
-                root = strings.TrimRight(strings.TrimSpace(r.cfg.PublicBaseURL), "/")
+        for _, root := range []string{r.cfg.PaymentsBaseURL, r.cfg.PaymentTokenizeURL, r.cfg.PublicBaseURL} {
+                if trimmed := strings.TrimRight(strings.TrimSpace(root), "/"); trimmed != "" {
+                        return trimmed
+                }
         }
-        return root
+        return ""
 }
 
 // paymentCardNativeParams — общий набор native_params для нативного ввода

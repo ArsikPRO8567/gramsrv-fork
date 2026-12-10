@@ -24,9 +24,17 @@ func BuildConfig(dc int, ip string, port int, now time.Time, publicBaseURL, upda
 		ip = addr.String()
 	}
 	meURLPrefix := links.NormalizeBaseURL(publicBaseURL) + "/"
+	// Раунд 64: expires задаёт клиенту период автообновления конфига
+	// (нативный ConnectionsManager перезапрашивает help.getConfig через
+	// updateIn = expires - now секунд; при updateIn ≥ 2*DC_UPDATE_TIME
+	// клиент входит в бесконечный цикл — в логах он выглядит как шторм
+	// getThemes/getConfig, потому что каждая обработка TL_config вызывает
+	// loadAppConfig(true) и Theme.loadRemoteThemes). Безопасный короткий
+	// срок — 5 минут: цикл становится невозможным при любом DC_UPDATE_TIME,
+	// а периодических перезапросов всего 12 в час.
 	config := &tg.Config{
 		Date:     int(now.Unix()),
-		Expires:  int(now.Add(time.Hour).Unix()),
+		Expires:  int(now.Add(5 * time.Minute).Unix()),
 		TestMode: false,
 		ThisDC:   dc,
 		DCOptions: []tg.DCOption{{

@@ -94,6 +94,11 @@ type Config struct {
         // Пусто → используется PublicBaseURL. Переопределяется переменной
         // TELESRV_PAYMENT_TOKENIZE_URL, если публичный корень недоступен с телефона.
         PaymentTokenizeURL string
+        // PaymentsBaseURL (раунд 64) — корень локального/отдельного платёжного
+        // сервера (TELESRV_PAYMENTS_BASE_URL): все клиентские платёжные URL
+        // (tokenize_url нативного ввода карты, веб-чекаут) строятся от него;
+        // пусто → PaymentTokenizeURL, затем PublicBaseURL.
+        PaymentsBaseURL string
         // UpdatePublicURL is advertised as help.getConfig.autoupdate_url_prefix.
         // Empty keeps the native desktop updater disabled.
         UpdatePublicURL string

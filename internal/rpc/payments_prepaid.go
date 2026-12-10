@@ -5,6 +5,7 @@ import (
         "errors"
         "strings"
         "time"
+        "unicode/utf8"
 
         "github.com/iamxvbaba/td/tg"
         "github.com/iamxvbaba/td/tgerr"
@@ -191,8 +192,15 @@ func (r *Router) onPaymentsLaunchPrepaidGiveaway(ctx context.Context, req *tg.Pa
                 }
                 return updates, nil
         case *tg.InputStorePaymentPremiumGiveaway:
-                // Предоплаченный розыгрыш Premium: публикуем messageMediaGiveaway с
-                // months; победители разыгрываются отдельным жизненным циклом.
+                // Раунд 64: предоплаченный розыгрыш Premium — полный запуск.
+                // Валидация purpose (без привязки к планам: месяцы и количество
+                // берутся из предоплаченной записи), публикация messageMediaGiveaway
+                // с months, создание кампании premium_giveaways (воркер разыграет
+                // победителей после until_date — тот же жизненный цикл, что у
+                // оплаченного розыгрыша) и атомарное потребление записи.
+                // https://corefork.telegram.org/api/giveaways: запуск
+                // предоплаченного розыгрыша — payments.launchPrepaidGiveaway с
+                // purpose inputStorePaymentPremiumGiveaway.
                 peer, err := r.starsGiveawayAdminChannel(ctx, userID, purpose.BoostPeer)
                 if err != nil {
                         return nil, err
@@ -200,7 +208,10 @@ func (r *Router) onPaymentsLaunchPrepaidGiveaway(ctx context.Context, req *tg.Pa
                 if peer.ID != prepaid.ChannelID || purpose.RandomID == 0 || purpose.UntilDate <= now || purpose.UntilDate > now+7*24*60*60 {
                         return nil, prepaidGiveawayInvalidErr()
                 }
-                additional := make([]int64, 0, len(purpose.AdditionalPeers))
+                if utf8.RuneCountInString(purpose.PrizeDescription) > 128 {
+                        return nil, prepaidGiveawayInvalidErr()
+                }
+                additional := make([]domain.Peer, 0, len(purpose.AdditionalPeers))
                 seen := map[int64]struct{}{peer.ID: struct{}{}}
                 for _, input := range purpose.AdditionalPeers {
                         addPeer, err := r.starsGiveawayAdminChannel(ctx, userID, input)
@@ -211,20 +222,33 @@ func (r *Router) onPaymentsLaunchPrepaidGiveaway(ctx context.Context, req *tg.Pa
                                 return nil, prepaidGiveawayInvalidErr()
                         }
                         seen[addPeer.ID] = struct{}{}
-                        additional = append(additional, addPeer.ID)
+                        additional = append(additional, addPeer)
                 }
-                channels := append([]int64{peer.ID}, additional...)
-                sendReq := domain.SendChannelMessageRequest{
-                        UserID: userID, ChannelID: peer.ID, RandomID: purpose.RandomID, Date: now,
-                        Media: &domain.MessageMedia{Kind: domain.MessageMediaKindGiveaway, Giveaway: &domain.MessageGiveaway{
-                                OnlyNewSubscribers: purpose.OnlyNewSubscribers, WinnersAreVisible: purpose.WinnersAreVisible,
-                                Channels: channels, CountriesISO2: append([]string(nil), purpose.CountriesISO2...),
-                                PrizeDescription: purpose.PrizeDescription, Quantity: prepaid.Quantity,
-                                Months: prepaid.Months, UntilDate: purpose.UntilDate,
-                        }},
+                countries := make([]string, 0, len(purpose.CountriesISO2))
+                for _, country := range purpose.CountriesISO2 {
+                        code := strings.ToUpper(strings.TrimSpace(country))
+                        if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+                                return nil, prepaidGiveawayInvalidErr()
+                        }
+                        countries = append(countries, code)
                 }
-                sent, err := r.deps.Channels.SendMessage(ctx, userID, sendReq)
+                launcher, ok := r.deps.Stars.(interface {
+                        LaunchPrepaidPremiumGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error)
+                })
+                if !ok {
+                        return nil, notImplementedErr()
+                }
+                result, err := launcher.LaunchPrepaidPremiumGiveaway(ctx, userID, prepaid, domain.StarsGiveawayPurchase{
+                        BoostPeer: peer, AdditionalPeers: additional, CountriesISO2: countries,
+                        PrizeDescription: purpose.PrizeDescription, RandomID: purpose.RandomID,
+                        UntilDate: purpose.UntilDate, OnlyNewSubscribers: purpose.OnlyNewSubscribers,
+                        WinnersAreVisible: purpose.WinnersAreVisible,
+                        Users: prepaid.Quantity, Months: prepaid.Months,
+                }, now)
                 if err != nil {
+                        if errors.Is(err, domain.ErrPrepaidGiveawayUnavailable) {
+                                return nil, prepaidGiveawayUnavailableErr()
+                        }
                         if errors.Is(err, domain.ErrChannelInvalid) || errors.Is(err, domain.ErrChannelPrivate) ||
                                 errors.Is(err, domain.ErrChannelWriteForbidden) || errors.Is(err, domain.ErrChannelAdminRequired) ||
                                 errors.Is(err, domain.ErrMessageRandomIDDuplicate) {
@@ -232,25 +256,13 @@ func (r *Router) onPaymentsLaunchPrepaidGiveaway(ctx context.Context, req *tg.Pa
                         }
                         return nil, internalErr()
                 }
-                updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, sent, 0, newViewerPeerCache(r))
+                updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, result.ChannelSend, 0, newViewerPeerCache(r))
                 if updates == nil {
                         updates = &tg.Updates{Date: now}
                 }
-                if !sent.Duplicate {
-                        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте
-                        // предоплаченного розыгрыша — только в главном канале (best-effort).
-                        launchReq := domain.SendChannelMessageRequest{
-                                UserID: userID, ChannelID: peer.ID, Date: now,
-                                RandomID: int64(now)*1000003 + peer.ID,
-                                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
-                                        ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiveawayLaunch,
-                                                GiveawayLaunch: &domain.MessageGiveawayLaunchAction{}}},
-                        }
-                        if launchSent, lerr := r.deps.Channels.SendMessage(ctx, userID, launchReq); lerr == nil && !launchSent.Duplicate {
-                                r.enqueueChannelMessageFanout(ctx, userID, launchSent, nil)
-                        }
-                        r.enqueueChannelMessageFanout(ctx, userID, sent, nil)
-                        r.pushChannelDiscussionUpdate(ctx, userID, sent.Discussion)
+                if !result.ChannelSend.Duplicate {
+                        r.enqueueChannelMessageFanout(ctx, userID, result.ChannelSend, nil)
+                        r.pushChannelDiscussionUpdate(ctx, userID, result.ChannelSend.Discussion)
                 }
                 return updates, nil
         default:

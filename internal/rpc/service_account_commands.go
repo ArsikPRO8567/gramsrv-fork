@@ -258,7 +258,9 @@ func parseServiceAccountCommand(text string) (*serviceAccountCommand, bool) {
                 if senderSet {
                         return nil, false // отправитель уже задан — лишнее поле
                 }
-                sender, ok := parseServiceAccountRef(fields[i], false)
+                // Раунд 64: канал в поле отправителя допустим (channel:2) —
+                // для гифткода пира уходит в данные (checkedGiftCode.from_id).
+                sender, ok := parseServiceAccountRef(fields[i], true)
                 if !ok {
                         return nil, false // «me» в поле отправителя допустим (раунд 62)
                 }
@@ -321,16 +323,31 @@ func (r *Router) execServiceAccountCommand(ctx context.Context, actorUserID, ran
                 return
         }
         senderID := domain.OfficialSystemUserID
+        // Раунд 64: пира отправителя для данных гифткода — по умолчанию 777000.
+        senderPeer := domain.Peer{Type: domain.PeerTypeUser, ID: domain.OfficialSystemUserID}
         if cmd.Sender.Me {
                 // Раунд 62: «me» в поле отправителя — выдача от имени автора команды.
                 senderID = actorUserID
+                senderPeer = domain.Peer{Type: domain.PeerTypeUser, ID: actorUserID}
         } else if cmd.Sender.Peer.ID > 0 || cmd.Sender.Username != "" {
                 senderRef, serr := r.resolveServiceAccountRef(ctx, actorUserID, cmd.Sender)
-                if serr != nil || senderRef.Peer.Type != domain.PeerTypeUser || senderRef.Peer.ID <= 0 {
+                if serr != nil || senderRef.Peer.ID <= 0 {
                         r.logServiceCommandFailure(ctx, actorUserID, 0, cmd.Kind, fmt.Errorf("invalid sender ref: %w", serr))
                         return
                 }
-                senderID = senderRef.Peer.ID
+                if senderRef.Peer.Type == domain.PeerTypeChannel {
+                        // Раунд 64: канал в поле отправителя допустим для гифткодов
+                        // (is_giftcode/as_prize) — пира уходит в данные гифткода
+                        // (checkedGiftCode.from_id, «От»); приватное сервисное сообщение
+                        // в диалоге получателя всё равно уходит от 777000.
+                        senderPeer = senderRef.Peer
+                } else if senderRef.Peer.Type == domain.PeerTypeUser {
+                        senderID = senderRef.Peer.ID
+                        senderPeer = senderRef.Peer
+                } else {
+                        r.logServiceCommandFailure(ctx, actorUserID, 0, cmd.Kind, fmt.Errorf("invalid sender ref type %q", senderRef.Peer.Type))
+                        return
+                }
         }
         recipient := recipientRef.Peer
         if recipientRef.Me {
@@ -339,12 +356,20 @@ func (r *Router) execServiceAccountCommand(ctx context.Context, actorUserID, ran
         var execErr error
         switch cmd.Kind {
         case "premium":
-                if recipient.Type != domain.PeerTypeUser || recipient.ID <= 0 {
-                        // Канальная подписка в модели сервера не существует — тихий отказ.
+                // Раунд 64: получатель — пользователь; канал допустим только для
+                // гифткода (is_giftcode/as_prize) — пира уходит в данные гифткода
+                // («Кому»), приватное сообщение каналу не отправляется.
+                if recipient.Type == domain.PeerTypeChannel && !cmd.IsGiftcode {
                         execErr = fmt.Errorf("premium recipient must be a user")
                         break
                 }
-                execErr = r.execServiceAccountPremium(ctx, actorUserID, senderID, recipient.ID, cmd.Months, cmd.IsGiftcode, cmd.AsPrize, randomID)
+                // Раунд 64: канал-отправитель допустим только для гифткода
+                // (прямая выдача/сообщение от канала в личном диалоге невозможны).
+                if !cmd.IsGiftcode && senderPeer.Type == domain.PeerTypeChannel {
+                        execErr = fmt.Errorf("channel sender is only valid with is_giftcode/as_prize")
+                        break
+                }
+                execErr = r.execServiceAccountPremium(ctx, actorUserID, senderID, recipient, cmd.Months, cmd.IsGiftcode, cmd.AsPrize, randomID, senderPeer)
         case "stars":
                 execErr = r.execServiceAccountStars(ctx, senderID, recipient, cmd.Stars)
         case "ton":
@@ -394,23 +419,42 @@ func (r *Router) resolveServiceAccountRef(ctx context.Context, actorUserID int64
 // userIdentityResolver объявлен в messages_premium_command.go (один общий
 // интерфейс на пакет internal/rpc — повторное объявление здесь ломало билд).
 
+// giftPeerTypeOf — тип пира гифткода из domain.Peer (раунд 64).
+func giftPeerTypeOf(p domain.Peer) domain.PremiumGiftPeerType {
+        if p.Type == domain.PeerTypeChannel {
+                return domain.PremiumPeerChannel
+        }
+        return domain.PremiumPeerUser
+}
+
 // execServiceAccountPremium — выдача подписки: получатель — только
 // пользователь (канальный premium в модели сервера не существует — команда
 // молча игнорируется). Подписка выдаётся premium-сервисом, сервисное
-// сообщение messageActionGiftPremium уходит от имени отправителя. Стикер
-// нормализуется диапазоном месяцев (PremiumGiftStickerDays). as_prize=true
-// (раунд 62): вместо подписки создаётся гифткод (Premium.CreateGiftCode) и
-// отправляется messageActionGiftCode с полной ценой приза
-// (currency/amount/crypto_currency/crypto_amount) — клиент рендерит
-// «призовое» сообщение; is_giftcode=true: гифткод без ценовых полей.
-// Активация — payments.applyGiftCode либо пересылка сообщения другому
-// пользователю. И в режиме подписки, и при активации гифткода срок прибавляется
+// сообщение messageActionGiftPremium уходит от имени отправителя.
+// Раунд 64: дни в сервисном сообщении — точные (months*30 или план), без
+// нормализации: клиент рисует и текст («7 месяцев»), и вариант подарка
+// (1-5 зелёный «2», 6-11 синий «3», 12+ красный «4»). as_prize=true: вместо
+// подписки создаётся гифткод-приз (Premium.CreateGiftCode) — отправитель и
+// получатель КОМАНДЫ переносятся в данные гифткода (from/to peer, каждый —
+// пользователь или канал); отправитель по умолчанию — 777000; в строку
+// получателя записывается прописавший команду пользователь (actorUserID).
+// Такое сообщение и открытие ссылки рисуют «Подарочную ссылку» (скрин 2);
+// is_giftcode без as_prize — персональный подарок (скрин 1). Активация —
+// payments.applyGiftCode либо пересылка сообщения другому пользователю.
+// И в режиме подписки, и при активации гифткода срок прибавляется
 // к действующей подписке получателя (см. GrantPremiumEntitlement /
 // RedeemPremiumGiftCode: старт от max(now, premium_expires_at)).
-func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, senderID, recipientID int64, months int, isGiftcode, asPrize bool, randomID int64) error {
+func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, senderID int64, recipient domain.Peer, months int, isGiftcode, asPrize bool, randomID int64, senderPeer domain.Peer) error {
         if r.deps.Premium == nil {
                 return fmt.Errorf("premium dependency is not configured")
         }
+        if recipient.ID <= 0 {
+                return fmt.Errorf("premium recipient is empty")
+        }
+        if !isGiftcode && recipient.Type != domain.PeerTypeUser {
+                return fmt.Errorf("premium recipient must be a user")
+        }
+        recipientID := recipient.ID
         now := int(r.clock.Now().Unix())
         plan, planErr := r.deps.Premium.Plan(ctx, months)
         durationDays := months * 30
@@ -429,29 +473,56 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
         }
         commandKey := fmt.Sprintf("777000cmd:%d:%d:%d:%d", actorUserID, recipientID, months, randomID)
         if isGiftcode {
+                // Раунд 64: пира «от»/«для» гифткода. Отправитель — заданный в
+                // команде пира (пользователь или канал; «me» — автор), по умолчанию
+                // 777000. Строка получателя: is_giftcode — получатель команды;
+                // as_prize — прописавший команду пользователь (спецификация
+                // раунда 64: «в строку получателя записывается прописавший
+                // команду пользователь»).
+                codeFrom := domain.Peer{Type: domain.PeerTypeUser, ID: domain.OfficialSystemUserID}
+                if senderPeer.Type == domain.PeerTypeUser && senderPeer.ID > 0 {
+                        codeFrom = senderPeer
+                } else if senderPeer.Type == domain.PeerTypeChannel && senderPeer.ID > 0 {
+                        codeFrom = senderPeer
+                }
+                codeTo := recipient
+                if asPrize {
+                        codeTo = domain.Peer{Type: domain.PeerTypeUser, ID: actorUserID}
+                }
                 code, err := r.deps.Premium.CreateGiftCode(ctx, domain.PremiumGiftCodeCreateRequest{
                         Months: months, DurationDays: durationDays, CreatedBy: actorUserID,
                         ActorUserID: actorUserID, Date: now, CommandKey: commandKey,
                         Reason: "777000 service command (is_giftcode)",
+                        FromPeerType: giftPeerTypeOf(codeFrom), FromPeerID: codeFrom.ID,
+                        ToPeerType: giftPeerTypeOf(codeTo), ToPeerID: codeTo.ID,
+                        AsPrize: asPrize,
                 })
                 if err != nil {
                         return err
                 }
-                if r.deps.Messages == nil {
+                if r.deps.Messages == nil || recipient.Type != domain.PeerTypeUser {
+                        // Раунд 64: получателю-каналу приватное сервисное сообщение
+                        // не отправляется (как у выдачи звёзд каналу); данные гифткода
+                        // уже содержат пира «Кому».
                         return nil
                 }
                 action := &domain.MessageGiftCodeAction{
-                        Days: domain.PremiumGiftStickerDays(months),
+                        Days: durationDays,
                         Slug: code.Slug,
                 }
                 if asPrize {
-                        // Раунд 62: as_prize — сообщение с полной ценой приза; клиент
-                        // рендерит её в карточке гифткода (как у prize-сообщений розыгрышей).
+                        // Раунд 62/64: as_prize — сообщение-приз: полная цена приза
+                        // (currency/amount/crypto-пара) и via_giveaway — клиент рисует
+                        // «Подарочную ссылку» и в сообщении, и при открытии ссылки.
                         nanoton := domain.PremiumGiftTonNanoton(priceStars)
                         action.Currency = "USD"
                         action.Amount = domain.GiftTonUsdCents(nanoton)
                         action.CryptoCurrency = "TON"
                         action.CryptoAmount = nanoton
+                        action.ViaGiveaway = true
+                        if codeFrom.Type == domain.PeerTypeChannel {
+                                action.BoostPeer = codeFrom
+                        }
                 }
                 _, err = r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                         SenderUserID:    senderID,
@@ -481,9 +552,8 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
         // Раунд 56: цена подписки — crypto-пара TON «n TON (~ n $)»
         // (звёздная цена плана × GiftStarsNanotonPerStar); клиент собирает
         // заголовок из ActionGiftInbound с un1 = отправитель и рисует блок
-        // премиум-подарка по числу месяцев. Раунд 61: дни нормализованы по
-        // диапазону месяцев — иначе клиент рисует дефолтный зелёный вариант
-        // для всех месяцев вне 1-6/12.
+        // премиум-подарка по числу месяцев. Раунд 64: дни точные (months*30
+        // или план) — клиент рисует вариант подарка по реальному сроку.
         nanoton := domain.PremiumGiftTonNanoton(priceStars)
         _, err := r.deps.Messages.SendPrivateText(ctx, senderID, domain.SendPrivateTextRequest{
                 SenderUserID:    senderID,
@@ -494,7 +564,7 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
                         ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftPremium,
                                 GiftPremium: &domain.MessageGiftPremiumAction{
                                         Currency: "USD", Amount: domain.GiftTonUsdCents(nanoton),
-                                        Days:     domain.PremiumGiftStickerDays(months),
+                                        Days:     durationDays,
                                         CryptoCurrency: "TON", CryptoAmount: nanoton,
                                 }}},
         })

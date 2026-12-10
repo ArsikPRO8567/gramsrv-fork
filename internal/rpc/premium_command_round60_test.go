@@ -8,19 +8,20 @@ import (
         "telesrv/internal/domain"
 )
 
-// TestPremiumGiftStickerMonths locks the gift-box color bands required by the
-// /premium service messages: 1-5 months render green (1..5), 6-11 render blue
-// (the 6-month box), 12+ render red (the 12-month box). Client sticker sets
-// only carry boxes for months 1..6 and 12; every other value falls back to the
-// green variant, so the server projects the nearest value in the same band.
+// TestPremiumGiftStickerMonths locks the round-64 semantics: the service
+// message and payments.checkedGiftCode carry the EXACT subscription length
+// (days = months*30, no band snapping). The client derives the gift-box
+// variant itself: 1-5 months green (emoji «2»), 6-11 blue («3»), 12+ red («4»).
+// The former normalization (7-11 → 6, 12+ → 12) rendered wrong durations in
+// both the service message and the giftcode link view.
 func TestPremiumGiftStickerMonths(t *testing.T) {
         cases := []struct {
                 months int
                 want   int
         }{
                 {0, 1}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5},
-                {6, 6}, {7, 6}, {8, 6}, {9, 6}, {10, 6}, {11, 6},
-                {12, 12}, {13, 12}, {18, 12}, {120, 12},
+                {6, 6}, {7, 7}, {8, 8}, {9, 9}, {10, 10}, {11, 11},
+                {12, 12}, {13, 13}, {18, 18}, {120, 120},
         }
         for _, c := range cases {
                 if got := domain.PremiumGiftStickerMonths(c.months); got != c.want {
