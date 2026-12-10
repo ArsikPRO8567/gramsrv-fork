@@ -510,15 +510,20 @@ func (r *Router) execServiceAccountPremium(ctx context.Context, actorUserID, sen
                         Days: durationDays,
                         Slug: code.Slug,
                 }
+                // Раунд 65: поля цен восстановлены и для персональных
+                // гифткодов (is_giftcode): без currency/amount/crypto-пары
+                // клиент рисовал заглушку «стоимостью 0». Цена — та же
+                // crypto-пара TON (звёздная цена плана → нанотон → центы),
+                // что и в messageActionGiftPremium прямой выдачи.
+                nanoton := domain.PremiumGiftTonNanoton(priceStars)
+                action.Currency = "USD"
+                action.Amount = domain.GiftTonUsdCents(nanoton)
+                action.CryptoCurrency = "TON"
+                action.CryptoAmount = nanoton
                 if asPrize {
                         // Раунд 62/64: as_prize — сообщение-приз: полная цена приза
                         // (currency/amount/crypto-пара) и via_giveaway — клиент рисует
                         // «Подарочную ссылку» и в сообщении, и при открытии ссылки.
-                        nanoton := domain.PremiumGiftTonNanoton(priceStars)
-                        action.Currency = "USD"
-                        action.Amount = domain.GiftTonUsdCents(nanoton)
-                        action.CryptoCurrency = "TON"
-                        action.CryptoAmount = nanoton
                         action.ViaGiveaway = true
                         if codeFrom.Type == domain.PeerTypeChannel {
                                 action.BoostPeer = codeFrom

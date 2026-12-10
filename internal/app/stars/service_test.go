@@ -207,3 +207,60 @@ func assertStarsAmounts(t *testing.T, transactions []domain.StarsTransaction, wa
 		}
 	}
 }
+
+// Раунд 65: прокси запуска предоплаченных розыгрышей. Раньше
+// payments.launchPrepaidGiveaway проверял возможность прямо на
+// appstars.Service — метода не было, клиент получал 500 NOT_IMPLEMENTED и
+// запуск предоплаченных розыгрышей (premium и звёзды) не работал.
+type fakePrepaidLaunchStore struct {
+	starsGiven   domain.ChannelPrepaidGiveaway
+	premiumGiven domain.ChannelPrepaidGiveaway
+}
+
+func (f *fakePrepaidLaunchStore) IssueStarsPurchaseForm(context.Context, domain.StarsPurchaseForm) (domain.StarsPurchaseForm, error) {
+	return domain.StarsPurchaseForm{}, domain.ErrStarsPurchaseFormInvalid
+}
+
+func (f *fakePrepaidLaunchStore) PurchaseStars(context.Context, domain.StarsPurchaseRequest) (domain.StarsPurchaseResult, error) {
+	return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
+}
+
+func (f *fakePrepaidLaunchStore) LaunchPrepaidStarsGiveaway(_ context.Context, _ int64, prepaid domain.ChannelPrepaidGiveaway, _ domain.StarsGiveawayPurchase, _ int) (domain.StarsPurchaseResult, error) {
+	f.starsGiven = prepaid
+	return domain.StarsPurchaseResult{TransactionID: "stars-ok"}, nil
+}
+
+func (f *fakePrepaidLaunchStore) LaunchPrepaidPremiumGiveaway(_ context.Context, _ int64, prepaid domain.ChannelPrepaidGiveaway, _ domain.StarsGiveawayPurchase, _ int) (domain.StarsPurchaseResult, error) {
+	f.premiumGiven = prepaid
+	return domain.StarsPurchaseResult{TransactionID: "premium-ok"}, nil
+}
+
+func TestLaunchPrepaidGiveawayProxy(t *testing.T) {
+	ctx := context.Background()
+	prepaid := domain.ChannelPrepaidGiveaway{GiveawayID: 42, ChannelID: 777, Kind: domain.PrepaidGiveawayStars}
+	giveaway := domain.StarsGiveawayPurchase{}
+
+	// purchaseStore без возможности запуска — недоступно (не паникует).
+	plain := NewService(memory.NewStarsStore(), WithPurchaseStore(nil))
+	if _, err := plain.LaunchPrepaidStarsGiveaway(ctx, 1, prepaid, giveaway, 100); !errors.Is(err, domain.ErrPrepaidGiveawayUnavailable) {
+		t.Fatalf("nil purchase store: err = %v, want ErrPrepaidGiveawayUnavailable", err)
+	}
+
+	fake := &fakePrepaidLaunchStore{}
+	svc := NewService(memory.NewStarsStore(), WithPurchaseStore(fake))
+	res, err := svc.LaunchPrepaidStarsGiveaway(ctx, 1, prepaid, giveaway, 100)
+	if err != nil || res.TransactionID != "stars-ok" {
+		t.Fatalf("LaunchPrepaidStarsGiveaway: res=%+v err=%v", res, err)
+	}
+	if fake.starsGiven.GiveawayID != 42 {
+		t.Fatalf("stars proxy did not forward prepaid record: %+v", fake.starsGiven)
+	}
+	prepaidPremium := domain.ChannelPrepaidGiveaway{GiveawayID: 43, ChannelID: 777, Kind: domain.PrepaidGiveawayPremium}
+	res, err = svc.LaunchPrepaidPremiumGiveaway(ctx, 1, prepaidPremium, giveaway, 100)
+	if err != nil || res.TransactionID != "premium-ok" {
+		t.Fatalf("LaunchPrepaidPremiumGiveaway: res=%+v err=%v", res, err)
+	}
+	if fake.premiumGiven.GiveawayID != 43 {
+		t.Fatalf("premium proxy did not forward prepaid record: %+v", fake.premiumGiven)
+	}
+}

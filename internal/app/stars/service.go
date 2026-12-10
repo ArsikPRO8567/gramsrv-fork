@@ -218,6 +218,46 @@ func (s *Service) GetGiveawayInfo(ctx context.Context, viewerUserID, channelID i
 	return reader.GetStarsGiveawayInfo(ctx, viewerUserID, channelID, messageID, date)
 }
 
+// prepaidLaunchStore — необязательная возможность purchaseStore: атомарный
+// запуск предоплаченных розыгрышей канала (postgres StarsPurchaseStore).
+// Раунд 65: раньше rpc-обработчик payments.launchPrepaidGiveaway проверял
+// эту возможность прямо на r.deps.Stars (appstars.Service) — прокси не было,
+// проверка всегда падала и клиент получал 500 NOT_IMPLEMENTED: запуск
+// предоплаченных розыгрышей (premium и звёзды) был сломан.
+type prepaidLaunchStore interface {
+	LaunchPrepaidStarsGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error)
+	LaunchPrepaidPremiumGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error)
+}
+
+// LaunchPrepaidStarsGiveaway запускает предоплаченный звёздный розыгрыш
+// канала (payments.launchPrepaidGiveaway, purpose inputStorePaymentStarsGiveaway).
+func (s *Service) LaunchPrepaidStarsGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error) {
+	launch, ok := s.prepaidLaunchCapability()
+	if !ok {
+		return domain.StarsPurchaseResult{}, domain.ErrPrepaidGiveawayUnavailable
+	}
+	return launch.LaunchPrepaidStarsGiveaway(ctx, launcherUserID, prepaid, giveaway, date)
+}
+
+// LaunchPrepaidPremiumGiveaway запускает предоплаченный подписочный
+// розыгрыш канала (payments.launchPrepaidGiveaway, purpose
+// inputStorePaymentPremiumGiveaway).
+func (s *Service) LaunchPrepaidPremiumGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error) {
+	launch, ok := s.prepaidLaunchCapability()
+	if !ok {
+		return domain.StarsPurchaseResult{}, domain.ErrPrepaidGiveawayUnavailable
+	}
+	return launch.LaunchPrepaidPremiumGiveaway(ctx, launcherUserID, prepaid, giveaway, date)
+}
+
+func (s *Service) prepaidLaunchCapability() (prepaidLaunchStore, bool) {
+	if s == nil || s.purchaseStore == nil {
+		return nil, false
+	}
+	launch, ok := s.purchaseStore.(prepaidLaunchStore)
+	return launch, ok
+}
+
 func validPurchaseForm(form domain.StarsPurchaseForm) bool {
 	return validPurchaseCommand(form) && form.IssuedAt > 0 && form.ExpiresAt == form.IssuedAt+600
 }

@@ -1534,6 +1534,17 @@ type grantPremiumAPIRequest struct {
 	Confirm   bool   `json:"confirm"`
 	UserID    int64  `json:"user_id"`
 	Months    int    `json:"months"`
+	// Раунд 65: настраиваемая выдача из вкладки «Аккаунты» (AccountDetailPage
+	// шлёт sender_user_id/recipient_user_id, типы пиров «от»/«для» и флаги
+	// гифткода/приза). decodeAction использует DisallowUnknownFields — без
+	// этих полей выдача Premium падала ошибкой
+	// «json: unknown field "as_giftcode"».
+	SenderUserID    int64  `json:"sender_user_id,omitempty"`
+	RecipientUserID int64  `json:"recipient_user_id,omitempty"`
+	SenderPeer      string `json:"sender_peer_type,omitempty"`
+	RecipientPeer   string `json:"recipient_peer_type,omitempty"`
+	AsGiftcode      bool   `json:"as_giftcode,omitempty"`
+	AsPrize         bool   `json:"as_prize,omitempty"`
 }
 
 func (s *server) handleGrantPremiumAPI(w http.ResponseWriter, r *http.Request) {
@@ -1545,6 +1556,14 @@ func (s *server) handleGrantPremiumAPI(w http.ResponseWriter, r *http.Request) {
 		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "grant-premium"),
 		UserID:      body.UserID,
 		Months:      body.Months,
+		// Раунд 65: сквозная настраиваемая выдача (от/для, peer-типы,
+		// is_giftcode/as_prize) — те же поля, что и в admin.GrantPremiumRequest.
+		SenderUserID:    body.SenderUserID,
+		RecipientUserID: body.RecipientUserID,
+		SenderPeer:      body.SenderPeer,
+		RecipientPeer:   body.RecipientPeer,
+		AsGiftcode:      body.AsGiftcode,
+		AsPrize:         body.AsPrize,
 	}
 	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/grant-premium", req)
 	writeCommandResultAPI(w, result, err)

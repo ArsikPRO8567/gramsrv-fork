@@ -16,6 +16,7 @@ import { ActionButton } from "../components/ActionButton";
 import { BotPicker, ChannelPicker, UserPicker } from "../components/EntityPicker";
 import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Alert, Badge, EmptyRow, PageFrame, SectionHead } from "../components/ui";
+import { toInt } from "../lib/format";
 import { useI18n } from "../i18n";
 import type { AccountRow, BotRow, ChannelRow, PremiumPlan, PaymentCard, StarsPurchaseOption } from "../types";
 import { PaymentCardsBlock, StarsOptionsBlock } from "./PaymentBlocks";
@@ -61,6 +62,15 @@ export function PremiumPlansPage() {
   // Раунд 56: устаревшая быстрая выдача звёзд удалена — звёзды и TON
   // выдаются блоком «Выдача звёзд и TON» ниже (GrantBalanceButton).
   const [premiumMonths, setPremiumMonths] = useState("1");
+  // Раунд 65: блок выдачи Premium приведён к возможностям вкладки «Аккаунты» —
+  // настраиваемые отправитель/получатель, типы пиров «от»/«для» и режимы
+  // гифткода/приза (сервер forwarding — grant-premium API раунда 65).
+  const [premiumSender, setPremiumSender] = useState("");
+  const [premiumRecipient, setPremiumRecipient] = useState("");
+  const [premiumSenderPeerType, setPremiumSenderPeerType] = useState<"user" | "channel">("user");
+  const [premiumRecipientPeerType, setPremiumRecipientPeerType] = useState<"user" | "channel">("user");
+  const [premiumAsGiftcode, setPremiumAsGiftcode] = useState(false);
+  const [premiumAsPrize, setPremiumAsPrize] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   // Раунд 55: расширенная выдача звёзд/TON произвольной цели (аккаунт, бот,
@@ -212,9 +222,82 @@ export function PremiumPlansPage() {
                 <ActionButton compact tone="neutral" icon={<Crown size={14} />} label={t("premium.grantPremium")}
                   path="/api/actions/grant-premium"
                   disabled={!selectedUserID || !Number.isInteger(parsedMonths) || parsedMonths <= 0 || parsedMonths > 120}
-                  payload={() => ({ user_id: selectedUserID, months: parsedMonths })} />
+                  payload={() => ({
+                    user_id: selectedUserID,
+                    months: parsedMonths,
+                    sender_user_id: toInt(premiumSender) || undefined,
+                    recipient_user_id: toInt(premiumRecipient) || undefined,
+                    sender_peer_type: premiumSenderPeerType === "channel" ? "channel" : undefined,
+                    recipient_peer_type: premiumRecipientPeerType === "channel" ? "channel" : undefined,
+                    as_giftcode: premiumAsGiftcode || undefined,
+                    as_prize: premiumAsPrize || undefined,
+                  })} />
               </div>
             </div>
+            {/* Раунд 65: расширенная выдача — «от»/«для», peer-типы, гифткод/приз. */}
+            <label className="duration-field">
+              <span>{t("account.premiumSender")}</span>
+              <input
+                aria-label={t("account.premiumSenderAria")}
+                value={premiumSender}
+                onChange={(event) => setPremiumSender(event.target.value)}
+                type="number"
+                min="0"
+                placeholder="777000"
+              />
+            </label>
+            <label className="duration-field">
+              <span>{t("account.premiumRecipient")}</span>
+              <input
+                aria-label={t("account.premiumRecipientAria")}
+                value={premiumRecipient}
+                onChange={(event) => setPremiumRecipient(event.target.value)}
+                type="number"
+                min="0"
+                placeholder={selectedUserID ? String(selectedUserID) : ""}
+              />
+            </label>
+            <div className="peer-types-block">
+              <div className="dock-title">{t("account.premiumPeerTypes")}</div>
+              <label className="duration-field">
+                <span>{t("account.premiumSenderPeerType")}</span>
+                <select
+                  aria-label={t("account.premiumSenderPeerType")}
+                  value={premiumSenderPeerType}
+                  onChange={(event) => setPremiumSenderPeerType(event.target.value === "channel" ? "channel" : "user")}
+                >
+                  <option value="user">{t("account.premiumPeerUser")}</option>
+                  <option value="channel">{t("account.premiumPeerChannel")}</option>
+                </select>
+              </label>
+              <label className="duration-field">
+                <span>{t("account.premiumRecipientPeerType")}</span>
+                <select
+                  aria-label={t("account.premiumRecipientPeerType")}
+                  value={premiumRecipientPeerType}
+                  onChange={(event) => setPremiumRecipientPeerType(event.target.value === "channel" ? "channel" : "user")}
+                >
+                  <option value="user">{t("account.premiumPeerUser")}</option>
+                  <option value="channel">{t("account.premiumPeerChannel")}</option>
+                </select>
+              </label>
+            </div>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={premiumAsGiftcode}
+                onChange={(event) => setPremiumAsGiftcode(event.target.checked)}
+              />
+              <span>{t("account.premiumAsGiftcode")}</span>
+            </label>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={premiumAsPrize}
+                onChange={(event) => setPremiumAsPrize(event.target.checked)}
+              />
+              <span>{t("account.premiumAsPrize")}</span>
+            </label>
           </div>
         </div>
       </section>

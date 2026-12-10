@@ -288,7 +288,8 @@ type winnerCandidate struct {
 }
 
 // eligibleGiveawayMembers выбирает участников розыгрыша: активные участники
-// канала (не админы, не удалённые), при only_new_subscribers —
+// канала (не админы, не удалённые, не боты — раунд 65: u.is_bot = false,
+// боты не могут участвовать в розыгрышах), при only_new_subscribers —
 // присоединившиеся после старта кампании, при countries — совпадающая страна.
 // Дополнительные каналы обязательны к вступлению (requireChannelJoin).
 func (s *StarsPurchaseStore) eligibleGiveawayMembers(ctx context.Context, db sqlcgen.DBTX, channelIDs []int64, startDate int, onlyNew bool, countries []string, requireChannelJoin bool) ([]winnerCandidate, error) {
@@ -296,7 +297,8 @@ func (s *StarsPurchaseStore) eligibleGiveawayMembers(ctx context.Context, db sql
 SELECT cm.user_id, COALESCE((SELECT cc.iso2 FROM country_codes cc WHERE cc.country_code=u.country_code ORDER BY cc.id LIMIT 1),'')
 FROM channel_members cm
 JOIN users u ON u.id = cm.user_id
-WHERE cm.channel_id = $1 AND cm.status = $2 AND cm.role = $3 AND u.deleted_at IS NULL`,
+WHERE cm.channel_id = $1 AND cm.status = $2 AND cm.role = $3 AND u.deleted_at IS NULL
+  AND u.is_bot = false`,
                 channelIDs[0], string(domain.ChannelMemberActive), string(domain.ChannelRoleMember))
         if err != nil {
                 return nil, fmt.Errorf("load giveaway candidates: %w", err)

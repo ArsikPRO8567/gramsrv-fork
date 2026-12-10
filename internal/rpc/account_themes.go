@@ -60,7 +60,14 @@ func (r *Router) onAccountGetThemes(ctx context.Context, req *tg.AccountGetTheme
 	// в логах это выглядело как шторм getThemes (431 запрос за 3 минуты)
 	// при открытии настроек канала. Полный ответ после первого запроса
 	// кешируется клиентом, и цикл прекращается.
-	if req != nil && req.GetHash() != 0 && len(themes) > 0 && req.GetHash() == hash {
+	// Раунд 65: даже «hash совпал» оказалось недостаточно — клиент OwpenGram
+	// повторяет account.getThemes с сохранённым hash, даже когда его
+	// локальный список тем пуст (945 запросов и 945 ответов notModified за
+	// сессию, ни одного полного списка). Поэтому полный список отдаётся
+	// всем клиентам, кроме tdesktop (его кеш персистентен): каждый полный
+	// ответ восстанавливает данные клиента и разрывает цикл.
+	if ClientTypeFrom(ctx) == ClientTypeTDesktop &&
+		req != nil && req.GetHash() != 0 && len(themes) > 0 && req.GetHash() == hash {
 		return &tg.AccountThemesNotModified{}, nil
 	}
 	return &tg.AccountThemes{Hash: hash, Themes: themes}, nil

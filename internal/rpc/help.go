@@ -48,7 +48,15 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
                 if err != nil {
                         return nil, internalErr()
                 }
-                if notModified {
+                // Раунд 65: notModified отдаётся только tdesktop-клиентам — их
+                // локальный кеш конфига персистентен и надёжен. Клиенты
+                // OwpenGram/Android (и iOS) восстанавливают hash из прошлой
+                // сессии, даже когда локальные данные потеряны, и на
+                // appConfigNotModified отвечают немедленным повтором запроса —
+                // бесконечный шторм help.getAppConfig (538 запросов за сессию,
+                // 322 ответа notModified и ни одного полного конфига). Полный
+                // конфиг заполняет кеш клиента, и цикл прекращается.
+                if notModified && ClientTypeFrom(ctx) == ClientTypeTDesktop {
                         return &tg.HelpAppConfigNotModified{}, nil
                 }
                 return &tg.HelpAppConfig{Hash: cfg.Hash, Config: tgJSONValue(cfg.JSON)}, nil

@@ -239,12 +239,15 @@ func TestAccountGetThemesIncludesUserThemes(t *testing.T) {
 	if defaultCount == 0 {
 		t.Fatalf("getThemes returned no default themes")
 	}
-	// 同 hash 回传 → NotModified。
-	if again, _ := r.onAccountGetThemes(ctx, &tg.AccountGetThemesRequest{Hash: base.Hash}); func() bool {
-		_, ok := again.(*tg.AccountThemesNotModified)
-		return !ok
-	}() {
-		t.Fatalf("getThemes with matching hash should be NotModified")
+	// Раунд 65: 非 tdesktop 客户端（默认 android）— 同 hash 也回传完整列表：
+	// 客户端本地缓存丢失时（hash 在、数据没了）以 notModified 应答会让客户端
+	// 无限重放 account.getThemes。
+	againFull, err := r.onAccountGetThemes(ctx, &tg.AccountGetThemesRequest{Hash: base.Hash})
+	if err != nil {
+		t.Fatalf("getThemes same hash err = %v", err)
+	}
+	if _, ok := againFull.(*tg.AccountThemesNotModified); ok {
+		t.Fatalf("android getThemes with matching hash = NotModified, want full themes (round 65)")
 	}
 
 	// 创建一个自定义主题。
@@ -349,12 +352,15 @@ func TestAccountGetThemesIOSProjectsOpaqueARGBAndRefreshesByContent(t *testing.T
 		t.Fatalf("source Android/TDesktop accent unexpectedly changed to ARGB: %#08x", uint32(int32(sourceSettings[0].AccentColor)))
 	}
 
+	// Раунд 65: iOS тоже получает полный список на любой hash (кеш клиента
+	// может быть потерян); NotModified остаётся только у tdesktop.
 	again, err := r.onAccountGetThemes(iosCtx, &tg.AccountGetThemesRequest{Format: "ios", Hash: themes.Hash})
 	if err != nil {
 		t.Fatalf("getThemes ios matching hash err = %v", err)
 	}
-	if _, ok := again.(*tg.AccountThemesNotModified); !ok {
-		t.Fatalf("getThemes ios matching hash = %T, want notModified", again)
+	againThemes, ok := again.(*tg.AccountThemes)
+	if !ok || againThemes.Hash != themes.Hash {
+		t.Fatalf("getThemes ios matching hash = %T, want full themes with same hash", again)
 	}
 }
 

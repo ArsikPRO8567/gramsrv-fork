@@ -14,8 +14,12 @@ import (
         "context"
         "encoding/json"
         "errors"
+        "net"
+        "net/url"
         "strconv"
         "strings"
+        "sync"
+        "time"
 
         "github.com/iamxvbaba/td/tg"
 
@@ -153,13 +157,149 @@ const paymentTokenizePath = "/x.smart-glocal.com/cds/v1/tokenize/card"
 // cfg.PaymentsBaseURL (раунд 64: локальный платёжный сервер,
 // TELESRV_PAYMENTS_BASE_URL), иначе cfg.PaymentTokenizeURL, иначе
 // cfg.PublicBaseURL. Пусто (не задано) — "".
+//
+// Раунд 65: корни с wildcard/loopback-хостом (0.0.0.0, [::], localhost,
+// 127.0.0.1, ::1) нормализуются для клиента: хост заменяется на IPv4-адрес
+// сервера в локальной сети, а схема принудительно http (локальный
+// Web-слушатель токенизации — plain HTTP). Конфиг вида
+// TELESRV_PAYMENTS_BASE_URL=0.0.0.0:3030 превращается в
+// http://192.168.x.x:3030 — телефон из той же Wi-Fi сети может открыть
+// такой URL, тогда как «https://0.0.0.0:3030» для клиента недостижим
+// (0.0.0.0 — это сам телефон, ошибка «платёжный сервер недоступен»).
+// Корни с реальным доменом/адресом не изменяются.
 func (r *Router) paymentTokenizeBaseURL() string {
         for _, root := range []string{r.cfg.PaymentsBaseURL, r.cfg.PaymentTokenizeURL, r.cfg.PublicBaseURL} {
-                if trimmed := strings.TrimRight(strings.TrimSpace(root), "/"); trimmed != "" {
-                        return trimmed
+                trimmed := strings.TrimRight(strings.TrimSpace(root), "/")
+                if trimmed == "" {
+                        continue
                 }
+                if resolved := clientReachablePaymentRoot(trimmed); resolved != "" {
+                        return resolved
+                }
+                return trimmed
         }
         return ""
+}
+
+// clientReachablePaymentRoot переписывает локальный корень токенизации в
+// доступный с клиента URL. Возвращаемое значение: "" — корень не локальный,
+// оставить как есть; иначе — новый корень. Изменяется ТОЛЬКО хост
+// wildcard/loopback (на LAN-IPv4 сервера) и схема (на http для локальных
+// корней: Web-слушатель не обслуживает TLS).
+func clientReachablePaymentRoot(root string) string {
+        // Форма без схемы («0.0.0.0:3030» из .env) не парсится как URL —
+        // приводим к https-форме так же, как links.NormalizeBaseURL.
+        if !strings.Contains(root, "://") {
+                root = "https://" + root
+        }
+        parsed, err := url.Parse(root)
+        if err != nil {
+                return ""
+        }
+        host := parsed.Hostname()
+        if !isWildcardOrLoopbackHost(host) {
+                return ""
+        }
+        ip := outboundLANIPv4()
+        if ip == "" {
+                // Локальных интерфейсов не нашлось — оставить вход как есть,
+                // но без TLS (Web-слушатель plain HTTP): локальный тест хотя бы
+                // с того же хоста продолжит работать по 127.0.0.1/localhost.
+                ip = host
+        }
+        rebuilt := url.URL{Scheme: "http", Host: urlJoinHostPort(ip, parsed.Port()), Path: parsed.Path}
+        return strings.TrimRight(rebuilt.String(), "/")
+}
+
+// isWildcardOrLoopbackHost — хост, с которого клиент физически не может
+// открыть URL (0.0.0.0/[::] — «все интерфейсы»), либо loopback.
+func isWildcardOrLoopbackHost(host string) bool {
+        switch strings.ToLower(strings.TrimSpace(host)) {
+        case "", "0.0.0.0", "::", "::1", "localhost", "127.0.0.1":
+                return true
+        }
+        return false
+}
+
+func urlJoinHostPort(ip, port string) string {
+        host := ip
+        if strings.Contains(ip, ":") {
+                host = "[" + ip + "]"
+        }
+        if port == "" {
+                return host
+        }
+        return host + ":" + port
+}
+
+// lanIPCache кеширует найденный LAN-адрес на 30 секунд: интерфейсы могут
+// подниматься уже после старта сервера (Wi-Fi, DHCP), а опрос net.Interfaces
+// на каждый платёжный URL не нужен.
+var lanIPCache struct {
+        mu      sync.Mutex
+        ip      string
+        fetched time.Time
+}
+
+// outboundLANIPv4 — первый не-loopback IPv4-адрес хоста (предпочтение
+// приватным диапазонам RFC1918: 10/8, 172.16/12, 192.168/16). Пустая строка,
+// если адресов нет.
+func outboundLANIPv4() string {
+        lanIPCache.mu.Lock()
+        defer lanIPCache.mu.Unlock()
+        if lanIPCache.ip != "" && time.Since(lanIPCache.fetched) < 30*time.Second {
+                return lanIPCache.ip
+        }
+        ip := ""
+        fallback := ""
+        if interfaces, err := net.Interfaces(); err == nil {
+                for _, iface := range interfaces {
+                        if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+                                continue
+                        }
+                        addrs, addrErr := iface.Addrs()
+                        if addrErr != nil {
+                                continue
+                        }
+                        for _, addr := range addrs {
+                                ipNet, ok := addr.(*net.IPNet)
+                                if !ok {
+                                        continue
+                                }
+                                v4 := ipNet.IP.To4()
+                                if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() {
+                                        continue
+                                }
+                                if isPrivateIPv4(v4) && ip == "" {
+                                        ip = v4.String()
+                                } else if fallback == "" {
+                                        fallback = v4.String()
+                                }
+                        }
+                }
+        }
+        if ip == "" {
+                ip = fallback
+        }
+        lanIPCache.ip = ip
+        lanIPCache.fetched = time.Now()
+        return ip
+}
+
+func isPrivateIPv4(ip net.IP) bool {
+        octets := ip.To4()
+        if octets == nil {
+                return false
+        }
+        switch {
+        case octets[0] == 10:
+                return true
+        case octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31:
+                return true
+        case octets[0] == 192 && octets[1] == 168:
+                return true
+        }
+        return false
 }
 
 // paymentCardNativeParams — общий набор native_params для нативного ввода

@@ -287,41 +287,50 @@ func (r *Router) onPaymentsCheckGiftCode(ctx context.Context, req *tg.PaymentsCh
                                 Date: premiumCode.CreatedAt, Days: days,
                                 Chats: []tg.ChatClass{}, Users: []tg.UserClass{},
                         }
+                        // Раунд 65: пиры «от»/«для» и via_giveaway (таблица
+                        // «Подарочной ссылки», скрин 2) рисуются клиентом только
+                        // для кодов-призов (as_prize). Персональные коды
+                        // (is_giftcode) показывают вид «Вам подарили» без таблицы
+                        // (скрин 1): при выставленном from_id клиент рисует
+                        // таблицу «От/Кому» даже без via_giveaway, поэтому
+                        // персональным кодам from_id/to_id не отдаются вовсе.
                         if premiumCode.AsPrize {
                                 out.ViaGiveaway = true
-                        }
-                        users := premiumGiftCodeUsers(premiumCode, userID)
-                        fromPeer := domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.FromPeerID}
-                        if premiumCode.FromPeerType == domain.PremiumPeerChannel {
-                                fromPeer.Type = domain.PeerTypeChannel
-                        }
-                        if fromPeer.ID > 0 {
-                                out.SetFromID(tgPeer(fromPeer))
-                                chat, chatOK := r.giftCodeChatProjection(ctx, userID, fromPeer)
-                                if chatOK {
-                                        out.Chats = append(out.Chats, chat)
-                                } else if fromPeer.Type == domain.PeerTypeUser && !containsUserID(users, fromPeer.ID) {
-                                        users = append(users, fromPeer.ID)
+                                users := premiumGiftCodeUsers(premiumCode, userID)
+                                fromPeer := domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.FromPeerID}
+                                if premiumCode.FromPeerType == domain.PremiumPeerChannel {
+                                        fromPeer.Type = domain.PeerTypeChannel
                                 }
-                        } else if premiumCode.CreatedBy > 0 {
-                                out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.CreatedBy}))
-                                if !containsUserID(users, premiumCode.CreatedBy) {
-                                        users = append(users, premiumCode.CreatedBy)
+                                if fromPeer.ID > 0 {
+                                        out.SetFromID(tgPeer(fromPeer))
+                                        chat, chatOK := r.giftCodeChatProjection(ctx, userID, fromPeer)
+                                        if chatOK {
+                                                out.Chats = append(out.Chats, chat)
+                                        } else if fromPeer.Type == domain.PeerTypeUser && !containsUserID(users, fromPeer.ID) {
+                                                users = append(users, fromPeer.ID)
+                                        }
+                                } else if premiumCode.CreatedBy > 0 {
+                                        out.SetFromID(tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: premiumCode.CreatedBy}))
+                                        if !containsUserID(users, premiumCode.CreatedBy) {
+                                                users = append(users, premiumCode.CreatedBy)
+                                        }
                                 }
-                        }
-                        // to_id по схеме — только id пользователя; назначенный
-                        // получатель-канал отображается клиентом пустой строкой «Кому».
-                        if premiumCode.ToPeerID > 0 && premiumCode.ToPeerType == domain.PremiumPeerUser {
-                                out.SetToID(premiumCode.ToPeerID)
-                                if !containsUserID(users, premiumCode.ToPeerID) {
-                                        users = append(users, premiumCode.ToPeerID)
+                                // to_id по схеме — только id пользователя; назначенный
+                                // получатель-канал отображается клиентом пустой строкой «Кому».
+                                if premiumCode.ToPeerID > 0 && premiumCode.ToPeerType == domain.PremiumPeerUser {
+                                        out.SetToID(premiumCode.ToPeerID)
+                                        if !containsUserID(users, premiumCode.ToPeerID) {
+                                                users = append(users, premiumCode.ToPeerID)
+                                        }
                                 }
                         }
                         if premiumCode.RedeemedBy > 0 {
                                 out.SetUsedDate(premiumCode.RedeemedAt)
-                                out.SetToID(premiumCode.RedeemedBy)
+                                if premiumCode.AsPrize {
+                                        out.SetToID(premiumCode.RedeemedBy)
+                                }
                         }
-                        out.Users = tgUsersForViewer(userID, r.domainUsersForIDs(ctx, userID, users))
+                        out.Users = tgUsersForViewer(userID, r.domainUsersForIDs(ctx, userID, premiumGiftCodeUsers(premiumCode, userID)))
                         return out, nil
                 }
         }
