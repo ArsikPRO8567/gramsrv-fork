@@ -30,15 +30,12 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
         registerRPC[*tg.PaymentsGetGiveawayInfoRequest](d, tlprofile.SemanticMethodPaymentsGetGiveawayInfo, func(ctx context.Context, req *tg.PaymentsGetGiveawayInfoRequest) (any, error) {
                 return r.onPaymentsGetGiveawayInfo(ctx, req)
         })
-        registerRPC[*tg.PaymentsLaunchPrepaidGiveawayRequest](d, tlprofile.SemanticMethodPaymentsLaunchPrepaidGiveaway, func(ctx context.Context, req *tg.PaymentsLaunchPrepaidGiveawayRequest) (any, error) {
-                return r.onPaymentsLaunchPrepaidGiveaway(ctx, req)
-        })
         registerRPC[*tg.PaymentsGetStarsTopupOptionsRequest](d, tlprofile.SemanticMethodPaymentsGetStarsTopupOptions, func(ctx context.Context, layerRequest *tg.PaymentsGetStarsTopupOptionsRequest) (any,
 
                 // Premium gift options come from the same versioned XTR catalog used by
                 // payment forms and settlement.
                 error) {
-                return devStarsTopupOptions(), nil
+                return r.devStarsTopupOptions(ctx), nil
         })
         registerRPC[*tg.PaymentsGetPremiumGiftCodeOptionsRequest](d, tlprofile.SemanticMethodPaymentsGetPremiumGiftCodeOptions, func(ctx context.Context, req *tg.PaymentsGetPremiumGiftCodeOptionsRequest) (any, error) {
                 return r.onPaymentsGetPremiumGiftCodeOptions(ctx, req)
@@ -108,6 +105,9 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
                 return r.onPaymentsConvertStarGift(ctx, layerRequest.
                         Stargift)
         })
+        registerRPC[*tg.PaymentsDeleteStarGiftRequest](d, tlprofile.SemanticMethodPaymentsDeleteStarGift, func(ctx context.Context, layerRequest *tg.PaymentsDeleteStarGiftRequest) (any, error) {
+                return r.onPaymentsDeleteStarGift(ctx, layerRequest)
+        })
         registerRPC[*tg.PaymentsUpgradeStarGiftRequest](d, tlprofile.SemanticMethodPaymentsUpgradeStarGift, func(ctx context.Context, layerRequest *tg.PaymentsUpgradeStarGiftRequest) (any, error) {
                 return r.onPaymentsUpgradeStarGift(ctx, layerRequest)
         })
@@ -119,6 +119,12 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
         })
         registerRPC[*tg.PaymentsGetStarGiftWithdrawalURLRequest](d, tlprofile.SemanticMethodPaymentsGetStarGiftWithdrawalURL, func(ctx context.Context, req *tg.PaymentsGetStarGiftWithdrawalURLRequest) (any, error) {
                 return r.onPaymentsGetStarGiftWithdrawalURL(ctx, req)
+        })
+        // payments.getStarGiftWithdrawalUrlLegacy#d06e93a8：Layer ≤231 的历史 wire
+        // （SRP 证明）。fork 把它提升为独立 canonical 方法，因此需要单独注册，
+        // 否则旧客户端提现会退化为 NOT_IMPLEMENTED。
+        registerRPC[*tg.PaymentsGetStarGiftWithdrawalURLLegacyRequest](d, tlprofile.SemanticMethodPaymentsGetStarGiftWithdrawalURLLegacy, func(ctx context.Context, req *tg.PaymentsGetStarGiftWithdrawalURLLegacyRequest) (any, error) {
+                return r.onPaymentsGetStarGiftWithdrawalURLLegacy(ctx, req)
         })
         registerRPC[*tg.PaymentsSendStarGiftOfferRequest](d, tlprofile.SemanticMethodPaymentsSendStarGiftOffer, func(ctx context.Context, req *tg.PaymentsSendStarGiftOfferRequest) (any, error) {
                 return r.onPaymentsSendStarGiftOffer(ctx, req)
@@ -176,6 +182,19 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
         registerRPC[*tg.PaymentsGetStarsRevenueStatsRequest](d, tlprofile.SemanticMethodPaymentsGetStarsRevenueStats, func(ctx context.Context, req *tg.PaymentsGetStarsRevenueStatsRequest) (any, error) {
                 return r.onPaymentsGetStarsRevenueStats(ctx, req)
         })
+        // Раунд 56: сохранённые реквизиты (нативный ввод карт) и гифткоды Premium.
+        registerRPC[*tg.PaymentsGetSavedInfoRequest](d, tlprofile.SemanticMethodPaymentsGetSavedInfo, func(ctx context.Context, layerRequest *tg.PaymentsGetSavedInfoRequest) (any, error) {
+                return r.onPaymentsGetSavedInfo(ctx)
+        })
+        registerRPC[*tg.PaymentsClearSavedInfoRequest](d, tlprofile.SemanticMethodPaymentsClearSavedInfo, func(ctx context.Context, req *tg.PaymentsClearSavedInfoRequest) (any, error) {
+                return r.onPaymentsClearSavedInfo(ctx, req)
+        })
+        registerRPC[*tg.PaymentsCheckGiftCodeRequest](d, tlprofile.SemanticMethodPaymentsCheckGiftCode, func(ctx context.Context, req *tg.PaymentsCheckGiftCodeRequest) (any, error) {
+                return r.onPaymentsCheckGiftCode(ctx, req)
+        })
+        registerRPC[*tg.PaymentsApplyGiftCodeRequest](d, tlprofile.SemanticMethodPaymentsApplyGiftCode, func(ctx context.Context, req *tg.PaymentsApplyGiftCodeRequest) (any, error) {
+                return r.onPaymentsApplyGiftCode(ctx, req)
+        })
 
 }
 
@@ -197,10 +216,17 @@ func (r *Router) onPaymentsAssignPlayMarketTransaction(ctx context.Context, _ *t
         return nil, tgerr.New(400, "STORE_PAYMENT_UNAVAILABLE")
 }
 
-// onPaymentsGetStarsRevenueStats exposes real channel Star Gift proceeds from
-// the same peer-scoped ledger as getStarsStatus/getStarsTransactions. Personal
-// and bot revenue remain the bounded compatibility response because their
-// revenue bucket is distinct from the general Stars balance and is not modeled.
+// onPaymentsGetStarsRevenueStats отвечает за статистику выручки всех
+// поддерживаемых peer'ов и обеих валют (ton=false — звёзды, ton=true — TON):
+//   - канал/мегагруппа: канальный леджер (права — checkStarGiftOwnerPermission);
+//   - сам пользователь: личный леджер;
+//   - чужой бот, которым владеет запрашивающий: его леджер (BotStarsActivity).
+//
+// Ответ всегда собирается через revenueStatsPayload: revenue_graph обязателен
+// на проводе (nil ломает Encode и уводит весь RPC в INTERNAL), а балансам
+// нужен тип starsTonAmount/starsAmount — по нему клиент, кроме прочего,
+// различает валюту. Прочие peer'ы получают терминальную заглушку
+// tdesktop.StarsRevenueStats (нулевой баланс без графика).
 func (r *Router) onPaymentsGetStarsRevenueStats(ctx context.Context, req *tg.PaymentsGetStarsRevenueStatsRequest) (*tg.PaymentsStarsRevenueStats, error) {
         userID, _, err := r.currentUserID(ctx)
         if err != nil {
@@ -214,37 +240,111 @@ func (r *Router) onPaymentsGetStarsRevenueStats(ctx context.Context, req *tg.Pay
                 return nil, err
         }
         ton := req.GetTon()
-        if owner.Type != domain.PeerTypeChannel {
+        startDay := revenueStatsStartDay(r.clock.Now().Unix())
+        switch owner.Type {
+        case domain.PeerTypeChannel:
+                if err := r.checkStarGiftOwnerPermission(ctx, userID, owner); err != nil {
+                        return nil, err
+                }
+                return r.channelStarsRevenueStats(ctx, owner.ID, startDay, ton)
+        case domain.PeerTypeUser:
+                if owner.ID != userID && !r.viewerOwnsBot(ctx, userID, owner.ID) {
+                        return tdesktop.StarsRevenueStats(ton), nil
+                }
+                return r.personalStarsRevenueStats(ctx, owner.ID, startDay, ton)
+        default:
                 return tdesktop.StarsRevenueStats(ton), nil
         }
-        if err := r.checkStarGiftOwnerPermission(ctx, userID, owner); err != nil {
-                return nil, err
+}
+
+// viewerOwnsBot сообщает, владеет ли viewer указанным ботом. Ошибки сервиса
+// трактованы как «не владеет»: заглушка безопаснее ошибки.
+func (r *Router) viewerOwnsBot(ctx context.Context, viewerUserID, botUserID int64) bool {
+        if r.deps.Bots == nil || viewerUserID == 0 || botUserID == 0 || viewerUserID == botUserID {
+                return false
         }
+        owns, err := r.deps.Bots.OwnsBot(ctx, viewerUserID, botUserID)
+        return err == nil && owns
+}
+
+func (r *Router) channelStarsRevenueStats(ctx context.Context, channelID int64, startDay int64, ton bool) (*tg.PaymentsStarsRevenueStats, error) {
         ledger, ok := r.deps.Gifts.(channelGiftLedgerReader)
         if !ok {
                 return tdesktop.StarsRevenueStats(ton), nil
         }
         var balance int64
+        var series revenueSeries
+        var err error
         if ton {
-                balance, err = ledger.ChannelTonBalance(ctx, owner.ID)
+                balance, err = ledger.ChannelTonBalance(ctx, channelID)
+                if err != nil {
+                        return nil, internalErr()
+                }
+                series, err = r.channelTonRevenueDailySeries(ctx, channelID, startDay)
         } else {
-                balance, err = ledger.ChannelStarsBalance(ctx, owner.ID)
+                balance, err = ledger.ChannelStarsBalance(ctx, channelID)
+                if err != nil {
+                        return nil, internalErr()
+                }
+                series, err = r.channelStarsRevenueDailySeries(ctx, channelID, startDay)
         }
         if err != nil {
                 return nil, internalErr()
         }
-        stats := tdesktop.StarsRevenueStats(ton)
-        var amount tg.StarsAmountClass = &tg.StarsAmount{Amount: balance}
+        // Канальный overall = баланс: у канального леджера нет отдельного API
+        // валовых поступлений, окно графика для небольшой выручки совпадает с ним.
+        return revenueStatsPayload(balance, balance, series, startDay, ton), nil
+}
+
+func (r *Router) personalStarsRevenueStats(ctx context.Context, ownerUserID int64, startDay int64, ton bool) (*tg.PaymentsStarsRevenueStats, error) {
+        var balance int64
+        var series revenueSeries
+        var err error
         if ton {
-                amount = &tg.StarsTonAmount{Amount: balance}
+                if r.deps.Gifts == nil {
+                        return tdesktop.StarsRevenueStats(ton), nil
+                }
+                balance, err = r.deps.Gifts.TonBalance(ctx, ownerUserID)
+                if err != nil {
+                        return nil, internalErr()
+                }
+                series, err = r.tonRevenueDailySeries(ctx, ownerUserID, startDay)
+        } else {
+                if r.deps.Stars == nil {
+                        return tdesktop.StarsRevenueStats(ton), nil
+                }
+                bal, err := r.deps.Stars.GetBalance(ctx, ownerUserID)
+                if err != nil {
+                        return nil, starsErr(err)
+                }
+                balance = bal.Balance
+                series, err = r.starsRevenueDailySeries(ctx, ownerUserID, startDay)
         }
-        // Channel ledgers currently only receive collectible conversion/marketplace
-        // proceeds and have no withdrawal/debit path, so balance equals lifetime
-        // revenue. Withdrawal stays disabled because no external payout exists.
-        stats.Status.CurrentBalance = amount
-        stats.Status.AvailableBalance = amount
-        stats.Status.OverallRevenue = amount
-        return stats, nil
+        if err != nil {
+                return nil, internalErr()
+        }
+        // Раунд 47 (восстановлено в раунде 54): overall_revenue — валовые поступления
+        // за всё время; сторы без TotalReceived отдают 0 и overallAmount поднимает
+        // его до баланса.
+        var overall int64
+        if ton {
+                if reader, ok := any(r.deps.Gifts).(interface {
+                        TonTotalReceived(ctx context.Context, userID int64) (int64, error)
+                }); ok {
+                        if total, terr := reader.TonTotalReceived(ctx, ownerUserID); terr == nil {
+                                overall = total
+                        }
+                }
+                return revenueStatsPayload(balance, overall, series, startDay, ton), nil
+        }
+        if reader, ok := any(r.deps.Stars).(interface {
+                TotalReceived(ctx context.Context, userID int64) (int64, error)
+        }); ok {
+                if total, terr := reader.TotalReceived(ctx, ownerUserID); terr == nil {
+                        overall = total
+                }
+        }
+        return revenueStatsPayload(balance, overall, series, startDay, ton), nil
 }
 
 type channelGiftLedgerReader interface {
@@ -295,7 +395,10 @@ func (r *Router) onPaymentsGetStarsStatus(ctx context.Context, req *tg.PaymentsG
                 if r.deps.Gifts == nil {
                         return emptyStarsStatus(&tg.StarsTonAmount{}), nil
                 }
-                balance, err := r.deps.Gifts.TonBalance(ctx, userID)
+                // Раунд 48 (восстановлено в раунде 54): леджер читается по ВЛАДЕЛЬЦУ
+                // пира (owner.ID), а не по вызывающему: бот-пир разрешён владельцу,
+                // и баланс бота должен читаться из леджера бота. Для self равны.
+                balance, err := r.deps.Gifts.TonBalance(ctx, owner.ID)
                 if err != nil {
                         return nil, internalErr()
                 }
@@ -304,7 +407,7 @@ func (r *Router) onPaymentsGetStarsStatus(ctx context.Context, req *tg.PaymentsG
         if r.deps.Stars == nil {
                 return emptyStarsStatus(&tg.StarsAmount{}), nil
         }
-        bal, err := r.deps.Stars.GetBalance(ctx, userID)
+        bal, err := r.deps.Stars.GetBalance(ctx, owner.ID)
         if err != nil {
                 return nil, starsErr(err)
         }
@@ -389,7 +492,7 @@ func (r *Router) onPaymentsGetStarsTransactions(ctx context.Context, req *tg.Pay
                 if r.deps.Gifts == nil {
                         return emptyStarsStatus(&tg.StarsTonAmount{}), nil
                 }
-                page, err := r.deps.Gifts.TonTransactions(ctx, userID, query)
+                page, err := r.deps.Gifts.TonTransactions(ctx, owner.ID, query)
                 if err != nil {
                         return nil, internalErr()
                 }
@@ -412,7 +515,7 @@ func (r *Router) onPaymentsGetStarsTransactions(ctx context.Context, req *tg.Pay
         if r.deps.Stars == nil {
                 return emptyStarsStatus(&tg.StarsAmount{}), nil
         }
-        page, err := r.deps.Stars.ListTransactions(ctx, userID, query)
+        page, err := r.deps.Stars.ListTransactions(ctx, owner.ID, query)
         if err != nil {
                 return nil, starsErr(err)
         }
@@ -485,11 +588,11 @@ func (r *Router) onPaymentsGetStarsTransactionsByID(ctx context.Context, req *tg
                 if r.deps.Gifts == nil {
                         return emptyStarsStatus(&tg.StarsTonAmount{}), nil
                 }
-                txns, err := r.deps.Gifts.TonTransactionsByID(ctx, userID, ids)
+                txns, err := r.deps.Gifts.TonTransactionsByID(ctx, owner.ID, ids)
                 if err != nil {
                         return nil, internalErr()
                 }
-                balance, err := r.deps.Gifts.TonBalance(ctx, userID)
+                balance, err := r.deps.Gifts.TonBalance(ctx, owner.ID)
                 if err != nil {
                         return nil, internalErr()
                 }
@@ -498,11 +601,11 @@ func (r *Router) onPaymentsGetStarsTransactionsByID(ctx context.Context, req *tg
         if r.deps.Stars == nil {
                 return emptyStarsStatus(&tg.StarsAmount{}), nil
         }
-        txns, err := r.deps.Stars.ListTransactionsByID(ctx, userID, ids)
+        txns, err := r.deps.Stars.ListTransactionsByID(ctx, owner.ID, ids)
         if err != nil {
                 return nil, starsErr(err)
         }
-        balance, err := r.deps.Stars.GetBalance(ctx, userID)
+        balance, err := r.deps.Stars.GetBalance(ctx, owner.ID)
         if err != nil {
                 return nil, starsErr(err)
         }
@@ -605,6 +708,24 @@ func (r *Router) starGiftLedgerOwnerForPeer(ctx context.Context, input tg.InputP
         }
         if owner.Type == domain.PeerTypeUser {
                 if owner.ID != userID {
+                        // Раунд 47 (вкладки балансов) разрешал Stars/TON экран БОТА
+                        // любому запрашивающему; раунд 48 (приватность баланса бота):
+                        // реальные числа видит только ВЛАДЕЛЕЦ бота (OwnsBot) —
+                        // сторонние аккаунты получают PEER_ID_INVALID, как и для
+                        // чужих обычных пользователей. Раунд 54: ветка восстановлена —
+                        // переписывание payments.go в «server fixes 12» свело её к
+                        // безусловному PEER_ID_INVALID, и владелец терял доступ к
+                        // вкладке баланса собственного бота.
+                        if r.deps.Users != nil {
+                                if target, found, err := r.deps.Users.ByID(ctx, userID, owner.ID); err == nil && found && target.Bot {
+                                        if r.deps.Bots != nil {
+                                                if owns, err := r.deps.Bots.OwnsBot(ctx, userID, owner.ID); err == nil && owns {
+                                                        return userID, owner, nil
+                                                }
+                                        }
+                                        return 0, domain.Peer{}, peerIDInvalidErr()
+                                }
+                        }
                         return 0, domain.Peer{}, peerIDInvalidErr()
                 }
                 return userID, owner, nil
@@ -763,6 +884,19 @@ func tgStarsTransactions(in []domain.StarsTransaction, payloads starsGiftPayload
                 if t.Refunded {
                         item.Refund = true
                 }
+                // Раунд 47 (задача ④): статусные флаги «В обработке»/«Ошибка»
+                // (stars_transactions.processing/failed) проецируются в
+                // starsTransaction.pending (flags.4) / .failed (flags.6) — официальный
+                // Android-клиент подписывает строку истории « — В обработке»/« — Ошибка»
+                // (StarsPending/StarsFailed) именно по этим флагам. Флаги независимы
+                // от направления суммы (как refund). Раунд 54: блок восстановлен —
+                // перепись «server fixes 12» его утратила.
+                if t.Processing {
+                        item.Pending = true
+                }
+                if t.Failed {
+                        item.Failed = true
+                }
                 if t.Title != "" {
                         item.SetTitle(t.Title)
                 }
@@ -823,6 +957,20 @@ func tgStarsTransactions(in []domain.StarsTransaction, payloads starsGiftPayload
                         if gift := tgStarsTransactionGift(payloads, t.GiftID, t.GiftIsUnique); gift != nil {
                                 item.SetStargift(gift)
                         }
+                case domain.StarsReasonGiveaway:
+                        // Раунд 56: запуск розыгрыша Premium за звёзды (XTR) — исходящая
+                        // транзакция с peer-каналом.
+                case domain.StarsReasonGiveawayPrize:
+                        // Раунд 56: призовые звёзды победителю — giveaway_post_id связывает
+                        // транзакцию с карточкой запуска розыгрыша.
+                        if t.GiveawayMsgID > 0 {
+                                item.SetGiveawayPostID(t.GiveawayMsgID)
+                        }
+                case domain.StarsReasonGiveawayRefund:
+                        // Раунд 56: возврат невостребованных звёзд организатору.
+                        if t.GiveawayMsgID > 0 {
+                                item.SetGiveawayPostID(t.GiveawayMsgID)
+                        }
                 case domain.StarsReasonPremium:
                         if t.PremiumMonths > 0 {
                                 item.SetPremiumGiftMonths(t.PremiumMonths)
@@ -840,6 +988,14 @@ func tgTonTransactions(in []domain.TonTransaction, payloads starsGiftPayloads) [
                         Date: t.Date, Peer: tgStarsTransactionPeer(domain.StarsTransaction{Peer: t.Peer, Reason: t.Reason})}
                 if t.Refunded {
                         item.Refund = true
+                }
+                // Раунд 47 (задача ④): те же статусные флаги в TON-проекции
+                // (восстановлено в раунде 54).
+                if t.Processing {
+                        item.Pending = true
+                }
+                if t.Failed {
+                        item.Failed = true
                 }
                 if t.Title != "" {
                         item.SetTitle(t.Title)
@@ -896,8 +1052,36 @@ func tgStarsTransactionPeer(t domain.StarsTransaction) tg.StarsTransactionPeerCl
         switch t.Reason {
         case domain.StarsReasonGrant, domain.StarsReasonTopup:
                 return &tg.StarsTransactionPeerFragment{}
-        case domain.StarsReasonPremium:
+        // Раунд 31: каналы приобретения пополнения — официальный клиент локализует
+        // начисление по типу peer (магазин приложения / бот / Fragment).
+        // Раунд 54: ветки восстановлены — переписывание payments.go в «server fixes 12»
+        // случайно затёрло маппинг, из-за чего пополнения App Store / Google Play
+        // / PremiumBot и рекламные начисления рендерились как Unsupported.
+        case domain.StarsReasonTopupAppStore:
+                return &tg.StarsTransactionPeerAppStore{}
+        case domain.StarsReasonTopupPlayMarket:
+                return &tg.StarsTransactionPeerPlayMarket{}
+        case domain.StarsReasonTopupBot:
                 return &tg.StarsTransactionPeerPremiumBot{}
+        case domain.StarsReasonPremium:
+                // Раунд 45 (документация Telegram: starsTransactionPeer — «recipient for
+                // outgoing transactions», premium_gift_months — «payment for a gifted
+                // Telegram Premium subscription»). Подаренная подписка: peer = получатель
+                // подарка (premium_recipient_user_id) — только так клиент рисует
+                // «Gifted Premium {N} months to {peer}». Само-покупка через @premiumbot:
+                // peer = starsTransactionPeerPremiumBot (конструктор описывает транзакции,
+                // совершённые через @PremiumBot).
+                if t.RecipientUserID > 0 {
+                        if p := tgPeer(domain.Peer{Type: domain.PeerTypeUser, ID: t.RecipientUserID}); p != nil {
+                                return &tg.StarsTransactionPeer{Peer: p}
+                        }
+                }
+                return &tg.StarsTransactionPeerPremiumBot{}
+        case domain.StarsReasonAds:
+                // «Реклама»: официальный сервер показывает доходы/расходы рекламной
+                // платформы с peer-меткой starsTransactionPeerAds — клиент рисует
+                // рекламную строку без упоминания конкретного пира.
+                return &tg.StarsTransactionPeerAds{}
         }
         if t.Peer.Type != "" && t.Peer.ID != 0 {
                 if p := tgPeer(t.Peer); p != nil {

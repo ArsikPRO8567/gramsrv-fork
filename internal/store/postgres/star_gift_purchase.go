@@ -52,6 +52,25 @@ func (s *StarGiftLifecycleStore) ValidateStarGiftPurchaseForm(ctx context.Contex
 	return validateStarGiftPurchaseForm(ctx, s.db, req, false)
 }
 
+// starGiftSenderConvertLocked — раунд 47: подарки от ботов нельзя конвертировать
+// в звёзды, если бот не служебный аккаунт (users.service_account, миграция 0200;
+// флаг выставляется через админ-API POST /v1/accounts/set-service-account).
+// Служебные боты сохраняют конвертацию как обычные пользователи; обычным
+// пользователям ограничение не применяется. Флаг support (официальная поддержка)
+// на ограничение не влияет — в раунде 46 читался он по ошибке. Ошибка чтения не
+// блокирует отправку: ограничение консервативно считается выключенным.
+func starGiftSenderConvertLocked(ctx context.Context, db sqlcgen.DBTX, senderUserID int64) bool {
+	if senderUserID <= 0 {
+		return false
+	}
+	var isBot, service bool
+	if err := db.QueryRow(ctx, `SELECT COALESCE(is_bot, false), COALESCE(service_account, false) FROM users WHERE id=$1`, senderUserID).
+		Scan(&isBot, &service); err != nil {
+		return false
+	}
+	return isBot && !service
+}
+
 func validateStarGiftPurchaseForm(ctx context.Context, db sqlcgen.DBTX, req domain.StarGiftPurchaseRequest, lock bool) error {
 	if req.BuyerUserID <= 0 || req.FormID == 0 || req.Date <= 0 {
 		return domain.ErrStarGiftFormExpired
@@ -221,11 +240,18 @@ func (s *StarGiftLifecycleStore) PurchaseStarGift(ctx context.Context, req domai
 					PeerUserID:      req.To.ID,
 					To:              req.To,
 					NameHidden:      req.HideName,
-					// Свежий подарок ещё не отображается в профиле получателя:
-					// Saved=false — иначе клиент получателя показывает «сейчас
-					// подарок виден в вашем профиле» вместо подсказки об
-					// улучшении до уникального коллекционного.
-					Saved:              false,
+					// Раунд 58: флаг saved на карточке = фактическое состояние
+					// отображения подарка в профиле получателя (privacy
+					// privacyKeyStarGiftsAutoSave решает — unsaved или нет).
+					// Клиент по этому флагу рендерит кнопку противоположного
+					// действия: подарок показан — «Скрыть», скрыт — «Показать».
+					// Жёсткий Saved=false рисовал кнопку «Показать» на подарке,
+					// который уже отображается. Текст подписи карточки обычного
+					// подарка от флага не зависит (подписи официального клиента
+					// строятся из отправителя/получателя), поэтому текст остаётся
+					// стабильным; переключение флага (payments.saveStarGift)
+					// переписывает его в копиях сообщений, как в раунде 48.
+					Saved:              !req.RecipientUnsaved,
 					CanUpgrade:         canUpgrade,
 					PrepaidUpgradeHash: saved.PrepaidUpgradeHash,
 					UpgradePriceStars:  gift.UpgradeStars,
@@ -495,8 +521,16 @@ last_sale_date=$2,updated_at=now() WHERE gift_id=$1`, gift.ID, req.Date); err !=
 	if (gift.Auction || numbered) && gift.Limited {
 		giftNum = gift.AvailabilityTotal - remains + 1
 	}
+	// Раунд 46: у подарков от неслужебных ботов конвертация заблокирована —
+	// и в сервисном сообщении (convert_stars не выставляется, клиент не
+	// показывает «обменять на звёзды»), и в сохранённом подарке
+	// (payments.convertStarGift отклоняется агрегатом).
+	convertStars := gift.ConvertStars
+	if starGiftSenderConvertLocked(ctx, tx, req.BuyerUserID) {
+		convertStars = 0
+	}
 	saved := domain.SavedStarGift{Owner: req.To, FromUserID: req.BuyerUserID, GiftID: gift.ID, RevisionID: gift.RevisionID,
-		Date: req.Date, NameHidden: req.HideName, ConvertStars: gift.ConvertStars, PrepaidUpgradeStars: upgradePrice,
+		Date: req.Date, NameHidden: req.HideName, ConvertStars: convertStars, PrepaidUpgradeStars: upgradePrice,
 		PrepaidUpgradeHash: prepayHash, Message: req.Message, MessageEntities: req.MessageEntities,
 		Unsaved: req.RecipientUnsaved, GiftNum: giftNum}
 	return gift, saved, balance, nil

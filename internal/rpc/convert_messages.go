@@ -1,6 +1,7 @@
 package rpc
 
 import (
+        "strings"
         "time"
 
         "github.com/iamxvbaba/td/tg"
@@ -113,6 +114,13 @@ func tgMessage(m domain.Message) tg.MessageClass {
         // 消息特效（私聊专属）：非零则下发，客户端据此播放一次动画。
         if m.Effect != 0 {
                 msg.SetEffect(m.Effect)
+        }
+        // Раунд 37: платные сообщения в личных чатах — бейдж "оплачено N Stars"
+        // видят обе стороны (message.paid_message_stars). Ветка была утрачена при
+        // переписывании convert_messages.go в «server fixes 12» и восстановлена в
+        // раунде 54 — без неё у платных сообщений пропадает индикатор оплаты.
+        if m.PaidMessageStars > 0 {
+                msg.SetPaidMessageStars(m.PaidMessageStars)
         }
         if !m.Media.IsZero() {
                 msg.SetMedia(tgMessageMedia(m.Media))
@@ -243,12 +251,19 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                 if shared == nil {
                         return &tg.MessageActionEmpty{}
                 }
-                if msg.Out {
-                        return &tg.MessageActionRequestedPeerSentMe{
-                                ButtonID: shared.ButtonID,
-                                Peers:    tgRequestedPeers(shared),
-                        }
-                }
+                // Round52: обе стороны приватного диалога получают ОДИН конструктор
+                // messageActionRequestedPeer#31518e9b. Раньше исходящая копия (msg.Out)
+                // кодировалась как messageActionRequestedPeerSentMe#93b31848, который
+                // клиент OwpenGram не знает: TLParseException "can't parse magic
+                // 93b31848 in TLRPC$MessageAction" ронял разбор ВСЕЙ пачки ответа —
+                // updates.getDifference на старте и messages.getHistory диалога
+                // (см. клиентский лог 28_11_2026_02_39_32, FATAL-стектрейсы) — а вместе
+                // с пачкой терялись все объекты users/chats и результаты RPC, идущие
+                // следом в том же чтении сокета. Обратная сторона (бот) парсит
+                // messageActionRequestedPeer стабильно, поэтому универсальный
+                // конструктор безопасен для обеих сторон. Различие "вы отправили /
+                // вам отправили" на отображении строки не сказывается: пиров клиент
+                // восстанавливает из векторов message.users/chats.
                 return &tg.MessageActionRequestedPeer{
                         ButtonID: shared.ButtonID,
                         Peers:    tgPeerList(shared.Peers),
@@ -256,8 +271,23 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
         case domain.MessageServiceActionStarGift:
                 return tgMessageActionStarGiftForViewer(m.ServiceAction.StarGift, msg.OwnerUserID)
         case domain.MessageServiceActionGiftStars:
+                // Раунд 55: формат продуктивного сервера — currency=USD в центах,
+                // crypto-пара TON в нанотонах (flags.0) как цена в заголовке,
+                // stars — количество звёзд, transaction_id (flags.1) — привязка
+                // к транзакции леджера. Без crypto-пары клиент рисовал
+                // «gift worth XTR N».
+                // Раунд 56: stars=0 легален для чисто TON-подарка — выдача TON
+                // использует messageActionGiftStars с crypto-парой: заголовок
+                // клиента «[пользователь] отправил(а) Вам подарок стоимостью
+                // N TON (~ $X)» собирается из ActionGiftInbound с un1=отправитель,
+                // чего messageActionGiftTon дать не может (фиксированная строка
+                // ActionGiftTonInbound без имени). Требование stars>0 снято при
+                // заданной crypto-паре.
                 action := m.ServiceAction.GiftStars
-                if action == nil || action.Currency == "" || action.Amount <= 0 || action.Stars <= 0 {
+                if action == nil || action.Currency == "" || action.Amount <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                if action.Stars <= 0 && (action.CryptoCurrency == "" || action.CryptoAmount <= 0) {
                         return &tg.MessageActionEmpty{}
                 }
                 out := &tg.MessageActionGiftStars{
@@ -265,7 +295,30 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         Amount:   action.Amount,
                         Stars:    action.Stars,
                 }
+                if action.CryptoCurrency != "" && action.CryptoAmount > 0 {
+                        out.SetCryptoCurrency(action.CryptoCurrency)
+                        out.SetCryptoAmount(action.CryptoAmount)
+                }
                 // Telegram only exposes the provider transaction id to the receiver.
+                if !msg.Out && action.TransactionID != "" {
+                        out.SetTransactionID(action.TransactionID)
+                }
+                return out
+        case domain.MessageServiceActionGiftTon:
+                // messageActionGiftTon#a8a3c699 (раунд 54): TON-грант от системного
+                // отправителя 777000. Клиент рендерит "sent you a gift for N TON
+                // (~ $X)" — цена считается по crypto-полям (всегда заданы), фиат
+                // Currency/Amount — эквивалент для скобок.
+                action := m.ServiceAction.GiftTon
+                if action == nil || action.CryptoCurrency == "" || action.CryptoAmount <= 0 || action.Currency == "" || action.Amount <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                out := &tg.MessageActionGiftTon{
+                        Currency:       action.Currency,
+                        Amount:         action.Amount,
+                        CryptoCurrency: action.CryptoCurrency,
+                        CryptoAmount:   action.CryptoAmount,
+                }
                 if !msg.Out && action.TransactionID != "" {
                         out.SetTransactionID(action.TransactionID)
                 }
@@ -289,36 +342,17 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                 }
                 return &tg.MessageActionStarGiftPurchaseOfferDeclined{Expired: action.Expired,
                         Gift: tgUniqueStarGiftForViewer(action.Gift, msg.OwnerUserID), Price: tgStarGiftAmount(action.Price)}
-        case domain.MessageServiceActionGiftPremium:
-                action := m.ServiceAction.GiftPremium
-                if action == nil || action.Currency == "" || action.Amount <= 0 || action.Days <= 0 {
-                        return &tg.MessageActionEmpty{}
-                }
-                out := &tg.MessageActionGiftPremium{
-                        Currency: action.Currency,
-                        Amount:   action.Amount,
-                        Days:     action.Days,
-                }
-                if action.Message.Text != "" {
-                        out.SetMessage(tg.TextWithEntities{
-                                Text:     action.Message.Text,
-                                Entities: tgMessageEntities(action.Message.Entities),
-                        })
-                }
-                return out
         case domain.MessageServiceActionGiftCode:
-                // Официальный гифткод от 777000 (giveaway-победитель / выдача из
-                // админки). Цена обязательна: без currency/amount (или crypto-пары)
-                // клиент рисует заглушку «стоимостью 0».
+                // Раунд 56: messageActionGiftCode — гифткод Premium от розыгрыша
+                // (via_giveaway) либо невостребованный приз (unclaimed).
                 action := m.ServiceAction.GiftCode
                 if action == nil || action.Days <= 0 || action.Slug == "" ||
-                        ((action.Currency == "" || action.Amount <= 0) &&
-                                (action.CryptoCurrency == "" || action.CryptoAmount <= 0)) {
+                ((action.Currency == "" || action.Amount <= 0) &&
+                        (action.CryptoCurrency == "" || action.CryptoAmount <= 0)) {
                         return &tg.MessageActionEmpty{}
                 }
                 out := &tg.MessageActionGiftCode{
-                        Days: action.Days,
-                        Slug: action.Slug,
+                        Days: action.Days, Slug: action.Slug,
                 }
                 if action.ViaGiveaway {
                         out.SetViaGiveaway(true)
@@ -332,12 +366,92 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         }
                 }
                 if action.Currency != "" && action.Amount > 0 {
-                        out.Currency = action.Currency
-                        out.Amount = action.Amount
+                        out.SetCurrency(action.Currency)
+                        out.SetAmount(action.Amount)
                 }
+                // Раунд 62: crypto-пара — полная цена приза (/premium as_prize);
+                // клиент рисует её в сервисном сообщении о гифткоде.
                 if action.CryptoCurrency != "" && action.CryptoAmount > 0 {
-                        out.CryptoCurrency = action.CryptoCurrency
-                        out.CryptoAmount = action.CryptoAmount
+                        out.SetCryptoCurrency(action.CryptoCurrency)
+                        out.SetCryptoAmount(action.CryptoAmount)
+                }
+                if action.Message != "" {
+                        out.SetMessage(tg.TextWithEntities{Text: action.Message})
+                }
+                return out
+        case domain.MessageServiceActionPrizeStars:
+                // Раунд 56: messageActionPrizeStars — звёзды из розыгрыша
+                // (unclaimed — возврат невостребованных организатору).
+                prize := m.ServiceAction.PrizeStars
+                if prize == nil || prize.Stars <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                prizeOut := &tg.MessageActionPrizeStars{Stars: prize.Stars}
+                if prize.Unclaimed {
+                        prizeOut.Unclaimed = true
+                }
+                if prize.TransactionID != "" && !msg.Out {
+                        prizeOut.TransactionID = prize.TransactionID
+                }
+                // BoostPeer и GiveawayMsgID в этой схеме безусловные (без flags).
+                if prize.BoostPeer != (domain.Peer{}) {
+                        if peer := tgPeer(prize.BoostPeer); peer != nil {
+                                prizeOut.BoostPeer = peer
+                        }
+                }
+                if prize.GiveawayMsgID > 0 {
+                        prizeOut.GiveawayMsgID = prize.GiveawayMsgID
+                }
+                return prizeOut
+        case domain.MessageServiceActionGiveawayResults:
+                // Раунд 56: messageActionGiveawayResults — итоги розыгрыша в канале.
+                results := m.ServiceAction.GiveawayResults
+                if results == nil || (results.WinnersCount <= 0 && results.UnclaimedCount <= 0) {
+                        return &tg.MessageActionEmpty{}
+                }
+                resultsOut := &tg.MessageActionGiveawayResults{
+                        WinnersCount: results.WinnersCount, UnclaimedCount: results.UnclaimedCount,
+                }
+                if results.Stars {
+                        resultsOut.Stars = true
+                }
+                return resultsOut
+        case domain.MessageServiceActionGiveawayLaunch:
+                // Раунд 62: messageActionGiveawayLaunch — сервисное сообщение о старте
+                // розыгрыша в главном канале/группе (Stars>0 — звёздный розыгрыш).
+                launch := m.ServiceAction.GiveawayLaunch
+                if launch == nil {
+                        return &tg.MessageActionEmpty{}
+                }
+                launchOut := &tg.MessageActionGiveawayLaunch{}
+                if launch.Stars > 0 {
+                        launchOut.SetStars(launch.Stars)
+                }
+                return launchOut
+        case domain.MessageServiceActionPaymentSent:
+                // Раунд 56: messageActionPaymentSent — квитанция об оплате в чате
+                // с обслуживающим ботом (Premium Bot).
+                paid := m.ServiceAction.PaymentSent
+                if paid == nil || paid.Currency == "" || paid.TotalAmount <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                return &tg.MessageActionPaymentSent{Currency: paid.Currency, TotalAmount: paid.TotalAmount}
+        case domain.MessageServiceActionGiftPremium:
+                action := m.ServiceAction.GiftPremium
+                if action == nil || action.Currency == "" || action.Amount <= 0 || action.Days <= 0 {
+                        return &tg.MessageActionEmpty{}
+                }
+                out := &tg.MessageActionGiftPremium{
+                        Currency: action.Currency,
+                        Amount:   action.Amount,
+                        Days:     action.Days,
+                }
+                // Раунд 56: crypto-пара (flags.0) — цена подписки «n TON (~ n $)»
+                // в заголовке ActionGiftInbound; без неё клиент показывает только
+                // фиат formatCurrency(amount, currency).
+                if action.CryptoCurrency != "" && action.CryptoAmount > 0 {
+                        out.SetCryptoCurrency(action.CryptoCurrency)
+                        out.SetCryptoAmount(action.CryptoAmount)
                 }
                 if action.Message.Text != "" {
                         out.SetMessage(tg.TextWithEntities{
@@ -346,27 +460,21 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
                         })
                 }
                 return out
-        case domain.MessageServiceActionPrizeStars:
-                action := m.ServiceAction.PrizeStars
+        case domain.MessageServiceActionPaidMessagesRefunded:
+                // messageActionPaidMessagesRefunded#ac1f1fcd: владелец платы вернул
+                // плательщику звёзды за сообщения чата (toggleNoPaidMessagesException
+                // с refund_charged=true). Официальные клиенты рисуют сервисное
+                // сообщение о возврате в самом диалоге. Ветка была утрачена при
+                // переписывании «server fixes 12» и восстановлена в раунде 54:
+                // без неё сервисное сообщение проектируется в MessageActionEmpty.
+                action := m.ServiceAction.PaidMessagesRefunded
                 if action == nil || action.Stars <= 0 {
                         return &tg.MessageActionEmpty{}
                 }
-                out := &tg.MessageActionPrizeStars{
+                return &tg.MessageActionPaidMessagesRefunded{
+                        Count: action.Count,
                         Stars: action.Stars,
                 }
-                if action.Unclaimed {
-                        out.SetUnclaimed(true)
-                }
-                if action.TransactionID != "" {
-                        out.TransactionID = action.TransactionID
-                }
-                if peer := tgPeer(action.BoostPeer); peer != nil {
-                        out.BoostPeer = peer
-                }
-                if action.GiveawayMsgID > 0 {
-                        out.GiveawayMsgID = action.GiveawayMsgID
-                }
-                return out
         default:
                 return &tg.MessageActionEmpty{}
         }
@@ -384,7 +492,19 @@ func tgMessageActionStarGiftUnique(action *domain.MessageStarGiftUniqueAction, v
                 Upgrade: action.Upgrade, Saved: action.Saved, PrepaidUpgrade: action.PrepaidUpgrade,
                 Transferred: action.Transferred, Refunded: action.Refunded, Assigned: action.Assigned,
                 FromOffer: action.FromOffer, Craft: action.Craft,
-                Gift: tgUniqueStarGiftForViewer(action.Gift, viewerUserID),
+                NameHidden: action.NameHidden,
+                Gift:       tgUniqueStarGiftForViewer(action.Gift, viewerUserID),
+        }
+        // Round 58: комментарий покупателя с маркета — messageActionStarGiftUnique.
+        // message (TextWithEntities) + name_hidden (flags). Публичный комментарий
+        // видят все зрители чата; приватный («только для получателя») уходит с
+        // name_hidden=1, и клиент скрывает его от посторонних.
+        if strings.TrimSpace(action.Message) != "" {
+                msg := tg.TextWithEntities{Text: action.Message}
+                if ents := tgMessageEntities(action.MessageEntities); len(ents) > 0 {
+                        msg.Entities = ents
+                }
+                out.SetMessage(msg)
         }
         if action.CanExportAt > 0 {
                 out.SetCanExportAt(action.CanExportAt)
@@ -432,48 +552,6 @@ func tgPeerList(peers []domain.Peer) []tg.PeerClass {
         for _, peer := range peers {
                 if converted := tgPeer(peer); converted != nil {
                         out = append(out, converted)
-                }
-        }
-        return out
-}
-
-func tgRequestedPeers(action *domain.MessageRequestedPeerAction) []tg.RequestedPeerClass {
-        if action == nil {
-                return nil
-        }
-        details := make(map[domain.Peer]domain.MessageRequestedPeerDetails, len(action.Details))
-        for _, detail := range action.Details {
-                details[detail.Peer] = detail
-        }
-        out := make([]tg.RequestedPeerClass, 0, len(action.Peers))
-        for _, peer := range action.Peers {
-                detail := details[peer]
-                switch peer.Type {
-                case domain.PeerTypeUser:
-                        item := &tg.RequestedPeerUser{UserID: peer.ID}
-                        if action.NameRequested {
-                                item.SetFirstName(detail.FirstName)
-                                item.SetLastName(detail.LastName)
-                        }
-                        if action.UsernameRequested {
-                                item.SetUsername(detail.Username)
-                        }
-                        if action.PhotoRequested && detail.Photo != nil {
-                                item.SetPhoto(tgPhoto(*detail.Photo))
-                        }
-                        out = append(out, item)
-                case domain.PeerTypeChannel:
-                        item := &tg.RequestedPeerChannel{ChannelID: peer.ID}
-                        if action.NameRequested {
-                                item.SetTitle(detail.Title)
-                        }
-                        if action.UsernameRequested {
-                                item.SetUsername(detail.Username)
-                        }
-                        if action.PhotoRequested && detail.Photo != nil {
-                                item.SetPhoto(tgPhoto(*detail.Photo))
-                        }
-                        out = append(out, item)
                 }
         }
         return out

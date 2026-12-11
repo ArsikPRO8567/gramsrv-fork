@@ -15,24 +15,9 @@ import (
 // Официальный запуск Premium-розыгрышей (giveaways): инвойс
 // inputInvoicePremiumGiftCode с purpose=inputStorePaymentPremiumGiveaway
 // (payGiveAwayByInvoice) и предоплаченный запуск
-// payments.launchPrepaidGiveaway (prepaid_giveaways из boostsStatus).
+// payments.launchPrepaidGiveaway обслуживается payments_prepaid.go (старый агрегат).
 // Последовательность публикаций соответствует официальному дампу:
 // messageActionGiveawayLaunch → карточка messageMediaGiveaway(months).
-
-type premiumGiveawayPurpose struct {
-	OnlyNewSubscribers bool
-	WinnersAreVisible  bool
-	BoostPeer          tg.InputPeerClass
-	AdditionalPeers    []tg.InputPeerClass
-	CountriesISO2      []string
-	PrizeDescription   string
-	RandomID           int64
-	UntilDate          int
-	Currency           string
-	Amount             int64
-	Months             int
-	Quantity           int
-}
 
 // premiumGiveawayPurposeFromInvoice извлекает форму запуска Premium-розыгрыша
 // из инвойса; months/quantity приходят из option (официальный клиент дублирует
@@ -205,100 +190,6 @@ func (r *Router) sendPremiumGiveawayLaunch(ctx context.Context, buyerUserID, for
 		r.pushChannelDiscussionUpdate(ctx, buyerUserID, cardSend.Discussion)
 	}
 	return &tg.PaymentsPaymentResult{Updates: updates}, nil
-}
-
-// onPaymentsLaunchPrepaidGiveaway запускает предоплаченный розыгрыш
-// (prepaid_giveaways): consumes слот, публикует официальный запуск.
-func (r *Router) onPaymentsLaunchPrepaidGiveaway(ctx context.Context, req *tg.PaymentsLaunchPrepaidGiveawayRequest) (tg.UpdatesClass, error) {
-	if req == nil || req.GiveawayID <= 0 || req.Peer == nil {
-		return nil, inputRequestInvalidErr()
-	}
-	userID, _, err := r.currentUserID(ctx)
-	if err != nil {
-		return nil, internalErr()
-	}
-	service, ok := r.deps.Stars.(giveawayLaunchService)
-	if !ok {
-		return nil, notImplementedErr()
-	}
-	// Официальные цели: inputStorePaymentPremiumGiveaway (Premium) и
-	// inputStorePaymentStarsGiveaway (звёзды). Stars-цель запускается тем же
-	// финансовым агрегатом, что и инвойсные звёздные розыгрыши.
-	switch purpose := req.Purpose.(type) {
-	case *tg.InputStorePaymentPremiumGiveaway:
-		giveaway, err := r.validatePremiumGiveawayLaunch(ctx, userID, purpose, nil)
-		if err != nil {
-			return nil, err
-		}
-		credit, err := service.ConsumePrepaidGiveawayCredit(ctx, userID, req.GiveawayID, giveaway.RandomID, int(r.clock.Now().Unix()))
-		if err != nil {
-			return nil, starsPurchaseErr(err)
-		}
-		// Месяцы и количество победителей даёт предоплаченный слот.
-		giveaway.Months = credit.Months
-		giveaway.Quantity = credit.Quantity
-		if !giveaway.ValidLaunch(giveaway.CreatedAt) {
-			return nil, purposeInvalidErr()
-		}
-		campaign, _, cardSend, err := service.LaunchGiveaway(ctx, giveaway)
-		if err != nil {
-			return nil, err
-		}
-		if err := service.MarkPrepaidGiveawayCreditUsed(ctx, credit.ID, campaign.ID); err != nil {
-			return nil, internalErr()
-		}
-		updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, cardSend, 0, newViewerPeerCache(r))
-		if updates == nil {
-			updates = &tg.Updates{Date: int(r.clock.Now().Unix())}
-		}
-		if !cardSend.Duplicate {
-			r.enqueueChannelMessageFanout(ctx, userID, cardSend, nil)
-			r.pushChannelDiscussionUpdate(ctx, userID, cardSend.Discussion)
-		}
-		return updates, nil
-	case *tg.InputStorePaymentStarsGiveaway:
-		_, giveawayPurchase, err := r.validateStarsGiveawayPurpose(ctx, userID, purpose)
-		if err != nil {
-			return nil, err
-		}
-		credit, err := service.ConsumePrepaidGiveawayCredit(ctx, userID, req.GiveawayID, giveawayPurchase.RandomID, int(r.clock.Now().Unix()))
-		if err != nil {
-			return nil, starsPurchaseErr(err)
-		}
-		if credit.Stars != purpose.Stars || credit.Quantity != purpose.Users {
-			return nil, starsFormAmountMismatchErr()
-		}
-		now := int(r.clock.Now().Unix())
-		starsGiveaway := domain.ChannelGiveaway{
-			BuyerUserID: userID, ChannelID: giveawayPurchase.BoostPeer.ID,
-			Kind:  domain.ChannelGiveawayKindStars,
-			Stars: purpose.Stars, PerUserStars: giveawayPurchase.PerUserStars,
-			Quantity: purpose.Users, UntilDate: purpose.UntilDate, CreatedAt: now,
-			OnlyNewSubscribers: purpose.OnlyNewSubscribers, WinnersVisible: purpose.WinnersAreVisible,
-			PrizeDescription: purpose.PrizeDescription,
-			AdditionalPeers:  giveawayPurchase.AdditionalPeers,
-			CountriesISO2:    append([]string(nil), purpose.CountriesISO2...),
-			RandomID:         purpose.RandomID,
-		}
-		campaign, _, cardSend, err := service.LaunchGiveaway(ctx, starsGiveaway)
-		if err != nil {
-			return nil, err
-		}
-		if err := service.MarkPrepaidGiveawayCreditUsed(ctx, credit.ID, campaign.ID); err != nil {
-			return nil, internalErr()
-		}
-		updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, cardSend, 0, newViewerPeerCache(r))
-		if updates == nil {
-			updates = &tg.Updates{Date: int(r.clock.Now().Unix())}
-		}
-		if !cardSend.Duplicate {
-			r.enqueueChannelMessageFanout(ctx, userID, cardSend, nil)
-			r.pushChannelDiscussionUpdate(ctx, userID, cardSend.Discussion)
-		}
-		return updates, nil
-	default:
-		return nil, purposeInvalidErr()
-	}
 }
 
 // giveawayLaunchService — сторовый интерфейс запуска розыгрышей, доступный

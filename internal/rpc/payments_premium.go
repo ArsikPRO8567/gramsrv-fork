@@ -4,8 +4,6 @@ import (
         "context"
         "errors"
         "fmt"
-        "net/url"
-        "strconv"
 
         "github.com/iamxvbaba/td/tg"
         "github.com/iamxvbaba/td/tgerr"
@@ -24,20 +22,38 @@ func (r *Router) onPaymentsGetPremiumGiftCodeOptions(
         if !authorized || userID == 0 {
                 return nil, authKeyUnregisteredErr()
         }
-        if r.userIsBot(ctx, userID) {
-                return nil, botMethodInvalidErr()
-        }
+        // Раунд 47 (задача ③): метод остаётся доступным ботам, и ботам отдаётся
+        // ПОЛНЫЙ каталог (fiat + звёздные опции), как обычным пользователям.
+        // Клиент Android (GiftSheet.updatePremiumTiers) строит строки тарифов
+        // ТОЛЬКО из не-XTR опций — XTR-опции он прикрепляет к fiat-тарифу как
+        // «оплатить звёздами»: список из одних звёздных опций оставлял
+        // premiumTiers пустым, а колбэк loadGiftOptions (синхронный при
+        // кэшированном ответе) перезапускал updatePremiumTiers — бесконечная
+        // рекурсия StackOverflowError. Оплатить Premium валютой бот всё равно
+        // не может: на валютном инвойсе сервер вернёт BOT_METHOD_INVALID
+        // (см. resolvePremiumInvoice). Звёздные опции бот оплачивает звёздами.
         if r.deps.Premium == nil {
                 return []tg.PremiumGiftCodeOption{}, nil
         }
+        // Раунд 56: boost_peer легитимен — клиент запрашивает варианты для
+        // настройки розыгрыша Premium в канале. Раньше здесь был безусловный
+        // BOOST_PEER_INVALID, из-за чего в настройках розыгрыша не было вариантов.
+        giveawayContext := false
         if req != nil {
                 if peer, ok := req.GetBoostPeer(); ok {
-                        // Официальный клиент запрашивает опции розыгрыша (giveaway) с
-                        // boost_peer: выдаём каталог вместо ошибки BOOST_PEER_INVALID, иначе
-                        // UI запуска розыгрыша не получает прайс-опции вовсе.
-                        if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, peer); err != nil {
+                        resolved, err := r.checkedDomainPeerFromInputPeer(ctx, userID, peer)
+                        if err != nil {
                                 return nil, err
                         }
+                        if resolved.Type != domain.PeerTypeChannel || resolved.ID <= 0 {
+                                return nil, tgerr.New(400, "BOOST_PEER_INVALID")
+                        }
+                        // Раунд 59: в настройках розыгрыша Premium (boost_peer задан)
+                        // XTR-опции не отдаём — клиент рисует их в «выборе подписки»
+                        // как мусорные строки («лишние транзакции в XTR»). Обычный
+                        // подарок Premium без boost_peer сохраняет звёздные опции
+                        // («оплатить звёздами» в GiftSheet, раунд 47).
+                        giveawayContext = true
                 }
         }
         plans, err := r.deps.Premium.Plans(ctx)
@@ -57,12 +73,20 @@ func (r *Router) onPaymentsGetPremiumGiftCodeOptions(
                         fiat.SetStoreProduct(plan.StoreProduct)
                         fiat.SetStoreQuantity(plan.StoreQuantity)
                 }
-                out = append(out, fiat, tg.PremiumGiftCodeOption{
-                        Users:    1,
-                        Months:   plan.Months,
-                        Currency: domain.PremiumCurrencyStars,
-                        Amount:   plan.AmountStars,
-                })
+                out = append(out, fiat)
+                // Раунды 58/59: план без звёздной цены не порождает XTR-опцию —
+                // нулевой вариант клиент не распознаёт. В контексте розыгрыша
+                // (boost_peer) звёздные опции исключаются полностью (см.
+                // комментарий к giveawayContext). Порядок прежний: сначала фиатный
+                // вариант, затем звёздный.
+                if plan.AmountStars > 0 && !giveawayContext {
+                        out = append(out, tg.PremiumGiftCodeOption{
+                                Users:    1,
+                                Months:   plan.Months,
+                                Currency: domain.PremiumCurrencyStars,
+                                Amount:   plan.AmountStars,
+                        })
+                }
         }
         return out, nil
 }
@@ -131,15 +155,21 @@ func (r *Router) premiumPaymentForm(
         }
         users = append(users, domain.OfficialSystemUser())
         wireInvoice.Test = true
-        return &tg.PaymentsPaymentForm{
+        out := &tg.PaymentsPaymentForm{
                 FormID: form.ID, BotID: botID, Title: invoice.Title,
                 Description: invoice.Description, Invoice: wireInvoice,
                 ProviderID: domain.OfficialSystemUserID,
-                URL: r.publicLinkQuery("payments/dev-stars", url.Values{
-                        "form_id": []string{strconv.FormatInt(form.ID, 10)},
-                }),
                 Users: tgUsersForViewer(userID, users),
-        }, nil
+        }
+        // Раунд 61 (регрессия полей ввода реквизитов восстановлена): нативный
+        // ввод карты как в fiatStarsPaymentForm — native_provider="smartglocal" +
+        // native_params.tokenize_url на СВОЙ HTTPS-эндпоинт (путь раунда 60 без
+        // native_provider клиент не рисовал поля ввода вовсе). Платёжный сервер —
+        // сам сервер: токен создаёт наш /x.smart-glocal.com/cds/v1/tokenize/card,
+        // реквизиты приходят в payments.sendPaymentForm
+        // (inputPaymentCredentials), сервер валидирует карту сам.
+        r.setPaymentCardNativeFields(out)
+        return out, nil
 }
 
 func premiumPaymentFormIdempotencyKey(userID, botID int64, input tg.InputInvoiceClass) string {
@@ -176,6 +206,15 @@ func (r *Router) sendPremiumStarsForm(
                         return nil, internalErr()
                 }
         }
+        // Раунд 59: подписка за звёзды боту/служебному аккаунту отклоняется здесь
+        // (sendStarsForm), а не на getPaymentForm — см. комментарий в
+        // resolvePremiumInvoice. Клиент показывает встроенный алерт по коду
+        // 406 PRECHECKOUT_FAILED и параллельно получает updateServiceNotification
+        // (эталонный лог официального сервера 07_12_2026_07_14_34.46).
+        if invoice.Kind == domain.PremiumPurchaseGift && r.recipientBotOrSystem(ctx, recipientID) {
+                r.pushCheckoutInterruptedNotification(ctx, userID)
+                return nil, precheckoutFailedErr()
+        }
         result, err := r.deps.Premium.Purchase(ctx, domain.PremiumPurchaseRequest{
                 BuyerUserID: userID, FormID: formID, Kind: invoice.Kind,
                 RecipientUserID: recipientID, Months: invoice.Months,
@@ -210,6 +249,12 @@ func (r *Router) resolvePremiumInvoice(
                 if invoice == nil || r.deps.Premium == nil {
                         return domain.PremiumInvoice{}, tgerr.New(400, "PREMIUM_GIFT_CODE_INVALID")
                 }
+                // Раунд 46 (задача ⑤): оплатить Premium валютой бот не может —
+                // валютный инвойс от бота отдаётся документированным BOT_METHOD_INVALID.
+                // Звёздный инвойс (InputInvoicePremiumGiftStars) ниже разрешён.
+                if r.userIsBot(ctx, userID) {
+                        return domain.PremiumInvoice{}, botMethodInvalidErr()
+                }
                 purpose, ok := invoice.Purpose.(*tg.InputStorePaymentPremiumGiftCode)
                 if !ok || purpose == nil || purpose.BoostPeer != nil || len(purpose.Users) != 1 ||
                         invoice.Option.Users != 1 || invoice.Option.Months <= 0 {
@@ -224,12 +269,24 @@ func (r *Router) resolvePremiumInvoice(
                         if recipient.ID == userID {
                                 return domain.PremiumInvoice{}, tgerr.New(400, "PREMIUM_GIFT_SELF_INVALID")
                         }
+                        // Раунд 58: покупка Premium валютой в адрес служебного аккаунта —
+                        // USER_GIFT_UNAVAILABLE (как и по звёздному пути), а не USER_ID_INVALID.
+                        if domain.IsSystemUserID(recipient.ID) {
+                                return domain.PremiumInvoice{}, userGiftUnavailableErr()
+                        }
                         return domain.PremiumInvoice{}, userIDInvalidErr()
                 }
                 if restricted, err := r.premiumGiftsRestricted(ctx, recipient.ID); err != nil {
                         return domain.PremiumInvoice{}, internalErr()
                 } else if restricted {
                         return domain.PremiumInvoice{}, tgerr.New(403, "USER_PRIVACY_RESTRICTED")
+                }
+                // Раунд 45: подарочная подписка — подарочное действие в отношении
+                // получателя: служебные аккаунты недоступны. Знакомство бота с
+                // раунда 46 проверяется ниже по звёздному пути (PEER_ID_INVALID);
+                // фиатный инвойс бот построить не может (BOT_METHOD_INVALID).
+                if err := r.enforceGiftRecipientRules(ctx, userID, domain.Peer{Type: domain.PeerTypeUser, ID: recipient.ID}); err != nil {
+                        return domain.PremiumInvoice{}, err
                 }
                 plan, err := r.deps.Premium.Plan(ctx, invoice.Option.Months)
                 if err != nil {
@@ -272,7 +329,28 @@ func (r *Router) resolvePremiumInvoice(
                         if recipient.ID == userID {
                                 return domain.PremiumInvoice{}, tgerr.New(400, "PREMIUM_GIFT_SELF_INVALID")
                         }
-                        return domain.PremiumInvoice{}, userIDInvalidErr()
+                        // Раунд 59: боту/служебному аккаунту подписка за звёзды по-прежнему
+                        // недоступна, но отказ переносится с getPaymentForm на sendStarsForm:
+                        // эталонный лог тестового сервера (07_12_2026_07_14) показывает
+                        // payments.paymentFormStars → sendStarsForm → 406 PRECHECKOUT_FAILED,
+                        // и только тогда клиент рисует встроенный алерт «Операция прервана».
+                        // Ошибка 400 с текстом на getPaymentForm отображалась как toast с
+                        // сырым текстом — не как всплывающее сообщение.
+                        if !recipient.Bot && !domain.IsSystemUserID(recipient.ID) {
+                                return domain.PremiumInvoice{}, userIDInvalidErr()
+                        }
+                }
+                // Раунд 46 (задача ④): подарить Premium бот может только
+                // «знакомому» пользователю — иначе PEER_ID_INVALID.
+                if !recipient.Bot && !domain.IsSystemUserID(recipient.ID) {
+                        if err := r.ensureBotGiftAcquaintance(ctx, userID, domain.Peer{Type: domain.PeerTypeUser, ID: recipient.ID}); err != nil {
+                                return domain.PremiumInvoice{}, err
+                        }
+                        // Раунд 45: подарочная подписка за звёзды — подарочное действие в
+                        // отношении получателя: служебные аккаунты недоступны.
+                        if err := r.enforceGiftRecipientRules(ctx, userID, domain.Peer{Type: domain.PeerTypeUser, ID: recipient.ID}); err != nil {
+                                return domain.PremiumInvoice{}, err
+                        }
                 }
                 if restricted, err := r.premiumGiftsRestricted(ctx, recipient.ID); err != nil {
                         return domain.PremiumInvoice{}, internalErr()
@@ -330,6 +408,11 @@ func (r *Router) resolvePremiumInvoice(
                         }
                         if !found || recipient.ID <= 0 || recipient.ID == userID || recipient.Bot ||
                                 recipient.Deleted || domain.IsSystemUserID(recipient.ID) {
+                                // Раунд 58: валюта в адрес служебного аккаунта —
+                                // USER_GIFT_UNAVAILABLE, а не USER_ID_INVALID.
+                                if domain.IsSystemUserID(recipient.ID) {
+                                        return domain.PremiumInvoice{}, userGiftUnavailableErr()
+                                }
                                 return domain.PremiumInvoice{}, userIDInvalidErr()
                         }
                         if restricted, err := r.premiumGiftsRestricted(ctx, recipient.ID); err != nil {
@@ -460,4 +543,52 @@ func premiumPaymentErr(err error) error {
         default:
                 return internalErr()
         }
+}
+
+// precheckoutFailedErr — официальный отказ звёздного чекаута (эталонный лог
+// тестового сервера: got error 406 PRECHECKOUT_FAILED). По этому коду клиент
+// показывает встроенный алерт «Операция прервана».
+func precheckoutFailedErr() error { return tgerr.New(406, "PRECHECKOUT_FAILED") }
+
+// recipientBotOrSystem — получатель-бот или служебный аккаунт.
+func (r *Router) recipientBotOrSystem(ctx context.Context, recipientID int64) bool {
+        if recipientID <= 0 || domain.IsSystemUserID(recipientID) {
+                return true
+        }
+        users := r.deps.Users
+        if users == nil {
+                return false
+        }
+        admin, ok := users.(interface {
+                AdminUser(ctx context.Context, userID int64) (domain.User, bool, error)
+        })
+        if !ok {
+                return false
+        }
+        // AdminUser — viewer-независимые базовые факты (ByID требует вход).
+        recipient, found, err := admin.AdminUser(ctx, recipientID)
+        if err != nil || !found {
+                return false
+        }
+        return recipient.Bot
+}
+
+// pushCheckoutInterruptedNotification — сервисное уведомление покупателю о
+// прерванной операции (эталонный лог: сразу после 406 клиент принимает
+// TL_updateServiceNotification).
+func (r *Router) pushCheckoutInterruptedNotification(ctx context.Context, userID int64) {
+        if r.deps.Sessions == nil {
+                return
+        }
+        now := int(r.clock.Now().Unix())
+        message := "This operation is unavailable for bots and service accounts."
+        r.pushUserUpdates(ctx, userID, &tg.Updates{
+                Updates: []tg.UpdateClass{&tg.UpdateServiceNotification{
+                        InboxDate: now,
+                        Type:      fmt.Sprintf("precheckout_failed_%d", now),
+                        Message:   message,
+                        Media:     &tg.MessageMediaEmpty{},
+                }},
+                Date: now,
+        })
 }
