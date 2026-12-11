@@ -84,8 +84,7 @@ func (s *StarsPurchaseStore) PurchaseStars(ctx context.Context, req domain.Stars
         // deadlines: the provider may retry a successful submission after losing the
         // response, and a terminal campaign must not turn that exact retry into a
         // different outcome. The deadline only gates a first settlement.
-        if (req.Kind == domain.StarsPurchaseGiveaway || req.Kind == domain.StarsPurchasePremiumGiveaway) &&
-                req.Giveaway.UntilDate <= req.Date {
+        if req.Kind == domain.StarsPurchaseGiveaway && req.Giveaway.UntilDate <= req.Date {
                 return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormExpired
         }
         switch req.Kind {
@@ -93,8 +92,6 @@ func (s *StarsPurchaseStore) PurchaseStars(ctx context.Context, req domain.Stars
                 return s.purchaseStarsTopup(ctx, req, fingerprint)
         case domain.StarsPurchaseGiveaway:
                 return s.purchaseStarsGiveaway(ctx, req, fingerprint)
-        case domain.StarsPurchasePremiumGiveaway:
-                return s.purchaseStarsPremiumGiveaway(ctx, req, fingerprint)
         }
         if s.messages == nil {
                 return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
@@ -195,24 +192,17 @@ RETURNING balance,granted`, req.BuyerUserID, req.Stars).Scan(&result.Balance.Bal
                 }
                 // Раунд 30: без английского текста — клиент рисует Fragment-начисление
                 // по starsTransactionPeerFragment (peer выбирается в rpc-проекции).
-                // Раунд 31: reason канала приобретения — App Store / Google Play /
-                // бот / Fragment (по платформе сессии покупателя).
-                if err := insertStarsTxn(ctx, tx, req.BuyerUserID, req.Stars, req.Acquisition.StarsTopupReason(),
+                if err := insertStarsTxn(ctx, tx, req.BuyerUserID, req.Stars, domain.StarsReasonTopup,
                         req.SpendPurposePeer, req.Date, "", ""); err != nil {
                         return err
                 }
-                commandPurpose, err := starsPurchasePurposeJSON(domain.StarsPurchaseForm{
-                        Kind: req.Kind, Acquisition: req.Acquisition})
-                if err != nil {
-                        return err
-                }
-                _, err = tx.Exec(ctx, `
+                _, err := tx.Exec(ctx, `
 INSERT INTO stars_purchase_commands
         (buyer_user_id,form_id,kind,request_fingerprint,recipient_user_id,spend_peer_type,spend_peer_id,purpose_json,stars,currency,amount,
          balance_after,transaction_id,created_at)
-VALUES($1,$2,$3,$4,NULL,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13)`, req.BuyerUserID, req.FormID, string(req.Kind), fingerprint[:],
+VALUES($1,$2,$3,$4,NULL,$5,$6,'{}'::jsonb,$7,$8,$9,$10,$11,$12)`, req.BuyerUserID, req.FormID, string(req.Kind), fingerprint[:],
                         starsPurchasePeerTypeValue(req.SpendPurposePeer), starsPurchasePeerIDValue(req.SpendPurposePeer),
-                        commandPurpose, req.Stars, req.Currency, req.Amount, result.Balance.Balance, transactionID, req.Date)
+                        req.Stars, req.Currency, req.Amount, result.Balance.Balance, transactionID, req.Date)
                 if err != nil {
                         return fmt.Errorf("insert stars topup command: %w", err)
                 }
@@ -240,6 +230,22 @@ func (s *StarsPurchaseStore) purchaseStarsGiveaway(ctx context.Context, req doma
         giveaway := *req.Giveaway
         transactionID := fmt.Sprintf("stars-giveaway:%d:%d", req.BuyerUserID, req.FormID)
         result := domain.StarsPurchaseResult{TransactionID: transactionID}
+        // Официальный порядок запуска (дамп официального сервера): сначала
+        // сервисное сообщение messageActionGiveawayLaunch, затем карточка
+        // messageMediaGiveaway. Launch-сообщение идемпотентно по выводимому
+        // random_id и переживает повторную отправку формы.
+        launchFingerprint := sha256.Sum256([]byte(fmt.Sprintf("telesrv:stars-giveaway-launch:v1:%d:%d", req.BuyerUserID, req.FormID)))
+        launchReq := domain.SendChannelMessageRequest{
+                UserID: req.BuyerUserID, ChannelID: giveaway.BoostPeer.ID,
+                RandomID:               lifecycleCommandRandomID("stars-giveaway-launch", req.BuyerUserID, req.FormID),
+                Date:                   req.Date,
+                Action:                 &domain.ChannelMessageAction{Type: domain.ChannelActionGiveawayLaunch, Stars: req.Stars},
+                IdempotencyFingerprint: launchFingerprint[:],
+        }
+        launchSent, err := s.channels.SendChannelMessage(ctx, launchReq)
+        if err != nil {
+                return domain.StarsPurchaseResult{}, err
+        }
         sendReq := domain.SendChannelMessageRequest{
                 UserID: req.BuyerUserID, ChannelID: giveaway.BoostPeer.ID,
                 RandomID: giveaway.RandomID, Date: req.Date,
@@ -275,6 +281,23 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',$12)`,
                                 req.Stars, giveaway.Users, giveaway.PerUserStars, giveaway.YearlyBoosts, giveaway.UntilDate, purposeJSON, req.Date); err != nil {
                                 return fmt.Errorf("insert stars giveaway campaign: %w", err)
                         }
+                        // Единый жизненный цикл (channel_giveaways): итоги, победители и
+                        // результаты живут здесь; stars_giveaways остаётся финансовой формой.
+                        if _, err := tx.Exec(ctx, `
+INSERT INTO channel_giveaways
+        (buyer_user_id,channel_id,kind,months,stars,per_user_stars,quantity,until_date,
+         only_new_subscribers,winners_visible,prize_description,additional_peers,countries_iso2,
+         random_id,launch_service_message_id,launch_message_id,state,created_at,purpose_json,winners)
+VALUES($1,$2,'stars',0,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,'active',$15,$16::jsonb,'[]'::jsonb)
+ON CONFLICT (buyer_user_id,channel_id,random_id) WHERE random_id <> 0 DO NOTHING`,
+                                req.BuyerUserID, giveaway.BoostPeer.ID, req.Stars, giveaway.PerUserStars, giveaway.Users,
+                                giveaway.UntilDate, giveaway.OnlyNewSubscribers, giveaway.WinnersAreVisible,
+                                giveaway.PrizeDescription, starsGiveawayPeersJSON(giveaway), starsGiveawayCountriesJSON(giveaway),
+                                giveaway.RandomID, launchSent.Message.ID, sent.Message.ID, req.Date, purposeJSON); err != nil {
+                                return fmt.Errorf("insert channel giveaway campaign (stars=%d per=%d qty=%d until=%d created=%d peers=%s countries=%s purpose=%s): %w",
+					req.Stars, giveaway.PerUserStars, giveaway.Users, giveaway.UntilDate, req.Date,
+					starsGiveawayPeersJSON(giveaway), starsGiveawayCountriesJSON(giveaway), purposeJSON, err)
+                        }
                         if _, err := tx.Exec(ctx, `
 INSERT INTO stars_purchase_commands
         (buyer_user_id,form_id,kind,request_fingerprint,recipient_user_id,spend_peer_type,spend_peer_id,purpose_json,stars,currency,amount,
@@ -285,6 +308,7 @@ VALUES($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7,$8,0,$9,$10)`,
                                 return fmt.Errorf("insert stars giveaway purchase command: %w", err)
                         }
                         result.ChannelSend = sent
+                        result.LaunchSend = launchSent
                         return nil
                 },
         }
@@ -304,10 +328,28 @@ VALUES($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7,$8,0,$9,$10)`,
                 return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
         }
         result.ChannelSend = sent
-        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте
-        // звёздного розыгрыша (stars = общая сумма) — только в главном канале.
-        _ = s.sendGiveawayLaunchMessage(ctx, req.BuyerUserID, giveaway.BoostPeer.ID, req.Stars, req.Date)
+        result.LaunchSend = launchSent
         return result, nil
+}
+
+func starsGiveawayPeersJSON(giveaway domain.StarsGiveawayPurchase) []byte {
+        peers := make([]domain.Peer, 0, len(giveaway.AdditionalPeers))
+	peers = append(peers, giveaway.AdditionalPeers...)
+        out, err := json.Marshal(peers)
+        if err != nil {
+                return []byte("[]")
+        }
+        return out
+}
+
+func starsGiveawayCountriesJSON(giveaway domain.StarsGiveawayPurchase) []byte {
+        countries := make([]string, 0, len(giveaway.CountriesISO2))
+	countries = append(countries, giveaway.CountriesISO2...)
+	out, err := json.Marshal(countries)
+        if err != nil {
+                return []byte("[]")
+        }
+        return out
 }
 
 func starsGiveawayChannelIDs(giveaway domain.StarsGiveawayPurchase) []int64 {
@@ -382,7 +424,7 @@ FROM stars_purchase_commands WHERE buyer_user_id=$1 AND form_id=$2`, req.BuyerUs
         if req.Kind == domain.StarsPurchaseTopup {
                 return result, true, nil
         }
-        if req.Kind == domain.StarsPurchaseGiveaway || req.Kind == domain.StarsPurchasePremiumGiveaway {
+        if req.Kind == domain.StarsPurchaseGiveaway {
                 if s.channels == nil || req.Giveaway == nil {
                         return domain.StarsPurchaseResult{}, false, domain.ErrStarsPurchaseFormInvalid
                 }
@@ -450,7 +492,7 @@ func validStarsPurchaseForm(form domain.StarsPurchaseForm) bool {
         if !validStarsPurchaseCommand(form) || form.IssuedAt <= 0 || form.ExpiresAt != form.IssuedAt+600 {
                 return false
         }
-        return form.Kind != domain.StarsPurchaseGiveaway && form.Kind != domain.StarsPurchasePremiumGiveaway ||
+        return form.Kind != domain.StarsPurchaseGiveaway ||
                 (form.Giveaway.UntilDate > form.IssuedAt && form.Giveaway.UntilDate <= form.IssuedAt+7*24*60*60)
 }
 
@@ -467,38 +509,9 @@ func validStarsPurchaseCommand(form domain.StarsPurchaseForm) bool {
                 return form.RecipientUserID > 0 && form.RecipientUserID != form.BuyerUserID && form.SpendPurposePeer == (domain.Peer{}) && form.Giveaway == nil
         case domain.StarsPurchaseGiveaway:
                 return form.RecipientUserID == 0 && form.SpendPurposePeer == (domain.Peer{}) && validStarsGiveawayPurchase(form.Giveaway, form.Stars)
-        case domain.StarsPurchasePremiumGiveaway:
-                return form.RecipientUserID == 0 && form.SpendPurposePeer == (domain.Peer{}) && validPremiumGiveawayPurchase(form.Giveaway)
         default:
                 return false
         }
-}
-
-// validPremiumGiveawayPurchase — розыгрыш Premium: канал-буст-пир, длительность
-// из каталога Premium (месяцы), участники и корректный дедлайн.
-func validPremiumGiveawayPurchase(g *domain.StarsGiveawayPurchase) bool {
-        if g == nil || g.BoostPeer.Type != domain.PeerTypeChannel || g.BoostPeer.ID <= 0 || g.RandomID == 0 ||
-                g.UntilDate <= 0 || g.Users <= 0 || g.Users > 10000 || g.Months <= 0 || g.Months > domain.MaxPremiumPlanMonths ||
-                g.PerUserStars != 0 || len(g.AdditionalPeers) > 10 || len(g.CountriesISO2) > 10 ||
-                utf8.RuneCountInString(g.PrizeDescription) > 128 {
-                return false
-        }
-        seenPeers := map[int64]struct{}{g.BoostPeer.ID: struct{}{}}
-        for _, peer := range g.AdditionalPeers {
-                if peer.Type != domain.PeerTypeChannel || peer.ID <= 0 {
-                        return false
-                }
-                if _, exists := seenPeers[peer.ID]; exists {
-                        return false
-                }
-                seenPeers[peer.ID] = struct{}{}
-        }
-        for _, country := range g.CountriesISO2 {
-                if len(country) != 2 || country != strings.ToUpper(country) {
-                        return false
-                }
-        }
-        return true
 }
 
 func validStarsGiveawayPurchase(g *domain.StarsGiveawayPurchase, stars int64) bool {
@@ -532,14 +545,8 @@ func validStarsGiveawayPurchase(g *domain.StarsGiveawayPurchase, stars int64) bo
 }
 
 func starsPurchasePurposeJSON(form domain.StarsPurchaseForm) ([]byte, error) {
-        if form.Kind != domain.StarsPurchaseGiveaway && form.Kind != domain.StarsPurchasePremiumGiveaway {
-                // Раунд 31: канал приобретения пополнения персистится в purpose_json,
-                // чтобы settlement записал начисление с reason выбранного канала.
-                // Fragment (и пустое значение) — историческая форма `{}`.
-                if form.Acquisition == "" || form.Acquisition == domain.StarsTopupFragment {
-                        return []byte(`{}`), nil
-                }
-                return json.Marshal(map[string]string{"acquisition": string(form.Acquisition)})
+        if form.Kind != domain.StarsPurchaseGiveaway {
+                return []byte(`{}`), nil
         }
         if form.Giveaway == nil {
                 return nil, domain.ErrStarsPurchaseFormInvalid
@@ -552,21 +559,9 @@ func sameStarsPurchasePurpose(stored []byte, form domain.StarsPurchaseForm) bool
         if err != nil {
                 return false
         }
-        if form.Kind != domain.StarsPurchaseGiveaway && form.Kind != domain.StarsPurchasePremiumGiveaway {
-                // Раунд 31: сравниваем персистированный канал приобретения с ожидаемым
-                // (jsonb нормализует порядок ключей — сравниваем семантически).
-                var storedMap map[string]any
-                if json.Unmarshal(stored, &storedMap) != nil {
-                        return false
-                }
-                if form.Acquisition == "" || form.Acquisition == domain.StarsTopupFragment {
-                        return len(storedMap) == 0
-                }
-                if len(storedMap) != 1 {
-                        return false
-                }
-                value, ok := storedMap["acquisition"].(string)
-                return ok && value == string(form.Acquisition)
+        if form.Kind != domain.StarsPurchaseGiveaway {
+                var value map[string]any
+                return json.Unmarshal(stored, &value) == nil && len(value) == 0
         }
         var decoded domain.StarsGiveawayPurchase
         if err := json.Unmarshal(stored, &decoded); err != nil {
@@ -611,38 +606,47 @@ func nullableStarsPeer(peerType pgtype.Text, peerID pgtype.Int8) domain.Peer {
         return domain.Peer{Type: domain.PeerType(peerType.String), ID: peerID.Int64}
 }
 
+// GetStarsGiveawayInfo возвращает состояние карточки запуска для
+// payments.getGiveawayInfo. Кампания читается из channel_giveaways (оба типа:
+// premium и stars). Карточки, не являющиеся розыгрышами, больше не дают
+// STARS_FORM_AMOUNT_MISMATCH (406) — клиент получает MESSAGE_ID_INVALID и
+// перестаёт зацикливать запросы.
 func (s *StarsPurchaseStore) GetStarsGiveawayInfo(ctx context.Context, viewerUserID, channelID int64, messageID, date int) (domain.StarsGiveawayInfo, error) {
         if s == nil || s.db == nil || viewerUserID <= 0 || channelID <= 0 || messageID <= 0 || date <= 0 {
                 return domain.StarsGiveawayInfo{}, domain.ErrStarsPurchaseFormInvalid
         }
-        var purposeJSON []byte
-        var state string
+        var kind, state string
         var startDate, untilDate int
+        var onlyNewSubscribers bool
+        var countriesJSON, additionalJSON []byte
         err := s.db.QueryRow(ctx, `
-SELECT purpose_json,state,created_at,until_date
-FROM stars_giveaways WHERE channel_id=$1 AND launch_message_id=$2`, channelID, messageID).
-                Scan(&purposeJSON, &state, &startDate, &untilDate)
+SELECT kind,state,created_at,until_date,only_new_subscribers,countries_iso2,additional_peers
+FROM channel_giveaways WHERE channel_id=$1 AND launch_message_id=$2`, channelID, messageID).
+                Scan(&kind, &state, &startDate, &untilDate, &onlyNewSubscribers, &countriesJSON, &additionalJSON)
         if errors.Is(err, pgx.ErrNoRows) {
-                // Раунд 62: «Подробнее»/условия розыгрыша работают и для
-                // розыгрышей Premium — та же проверка условий по premium_giveaways.
-                return s.getPremiumGiveawayInfo(ctx, viewerUserID, channelID, messageID, date)
+                return domain.StarsGiveawayInfo{}, domain.ErrMessageIDInvalid
         }
         if err != nil {
-                return domain.StarsGiveawayInfo{}, fmt.Errorf("load stars giveaway info: %w", err)
-        }
-        var purpose domain.StarsGiveawayPurchase
-        if err := json.Unmarshal(purposeJSON, &purpose); err != nil || purpose.BoostPeer.ID != channelID {
-                return domain.StarsGiveawayInfo{}, domain.ErrStarsPurchaseFormInvalid
+                return domain.StarsGiveawayInfo{}, fmt.Errorf("load channel giveaway info: %w", err)
         }
         info := domain.StarsGiveawayInfo{StartDate: startDate}
-        if state == "cancelled" {
+        if state == string(domain.ChannelGiveawayCancelled) {
                 return info, nil
         }
-        if state != "active" || date >= untilDate {
+        if state != string(domain.ChannelGiveawayActive) || date >= untilDate {
                 info.PreparingResults = true
                 return info, nil
         }
-        channels := starsGiveawayChannelIDs(purpose)
+        var countries []string
+        var additional []domain.Peer
+        _ = json.Unmarshal(countriesJSON, &countries)
+        _ = json.Unmarshal(additionalJSON, &additional)
+        channels := []int64{channelID}
+        for _, peer := range additional {
+                if peer.Type == domain.PeerTypeChannel && peer.ID > 0 {
+                        channels = append(channels, peer.ID)
+                }
+        }
         for _, requiredChannelID := range channels {
                 var role, status string
                 var joinedAt int
@@ -662,12 +666,12 @@ SELECT role,status,joined_at FROM channel_members WHERE channel_id=$1 AND user_i
                         info.AdminDisallowedChatID = requiredChannelID
                         return info, nil
                 }
-                if purpose.OnlyNewSubscribers && joinedAt > 0 && joinedAt <= startDate {
+                if onlyNewSubscribers && joinedAt > 0 && joinedAt <= startDate {
                         info.JoinedTooEarlyDate = joinedAt
                         return info, nil
                 }
         }
-        if len(purpose.CountriesISO2) > 0 {
+        if len(countries) > 0 {
                 var country string
                 if err := s.db.QueryRow(ctx, `
 SELECT COALESCE((SELECT cc.iso2 FROM country_codes cc WHERE cc.country_code=u.country_code ORDER BY cc.id LIMIT 1),'')
@@ -675,7 +679,7 @@ FROM users u WHERE u.id=$1`, viewerUserID).Scan(&country); err != nil {
                         return domain.StarsGiveawayInfo{}, fmt.Errorf("load giveaway participant country: %w", err)
                 }
                 allowed := false
-                for _, candidate := range purpose.CountriesISO2 {
+                for _, candidate := range countries {
                         if candidate == country {
                                 allowed = true
                                 break

@@ -624,12 +624,13 @@ const (
 	ChannelActionSuggestedPostApproval ChannelMessageActionType = "suggested_post_approval"
 	ChannelActionSuggestedPostSuccess  ChannelMessageActionType = "suggested_post_success"
 	ChannelActionSuggestedPostRefund   ChannelMessageActionType = "suggested_post_refund"
-	// ChannelActionGiftStars / GiftTon 映射 messageActionGiftStars /
-	// messageActionGiftTon (раунд 54): сервисные сообщения о зачислении
-	// звёзд/TON от системного отправителя 777000 при админ-выдаче каналу или
-	// мегагруппе. Клиент рендерит их в чате как TYPE_GIFT_STARS.
-	ChannelActionGiftStars ChannelMessageActionType = "gift_stars"
-	ChannelActionGiftTon   ChannelMessageActionType = "gift_ton"
+	// ChannelActionGiveawayLaunch 映射 messageActionGiveawayLaunch：抽奖启动的
+	// 第一条服务消息（官方顺序：launch 服务消息 → 卡片消息）。Stars>0 = 星标抽奖，
+	// Stars==0 = Premium 抽奖（官方启动消息的 stars 标志不置位）。
+	ChannelActionGiveawayLaunch ChannelMessageActionType = "giveaway_launch"
+	// ChannelActionGiveawayResults 映射 messageActionGiveawayResults：winners
+	// 不可见时抽奖结束的服务消息，只携带中奖数与未分配奖品数。
+	ChannelActionGiveawayResults ChannelMessageActionType = "giveaway_results"
 )
 
 // ChannelMessageAction describes a service action without depending on tg.*.
@@ -664,9 +665,6 @@ type ChannelMessageAction struct {
 	// StarGift 仅 star_gift 服务消息使用。
 	StarGift       *MessageStarGiftAction
 	StarGiftUnique *MessageStarGiftUniqueAction
-	// GiftStars/GiftTon 仅 gift_stars / gift_ton 服务消息使用 (раунд 54).
-	GiftStars *MessageGiftStarsAction
-	GiftTon   *MessageGiftTonAction
 	// Wallpaper 仅 set_chat_wallpaper 服务消息使用。
 	Wallpaper *Wallpaper
 	// Photo 仅 chat_edit_photo 服务消息使用。
@@ -680,6 +678,11 @@ type ChannelMessageAction struct {
 	SuggestedPostScheduleDate   int
 	SuggestedPostPrice          *SuggestedPostPrice
 	SuggestedPostPayerInitiated bool
+	// GiveawayResults 仅 giveaway_results 服务消息使用：stars 标志区分星标/
+	// Premium 抽奖（messageActionGiveawayResults.stars）。
+	GiveawayStars          bool
+	GiveawayWinnersCount   int
+	GiveawayUnclaimedCount int
 }
 
 // ChannelMessage is a single stored message in a channel/supergroup.

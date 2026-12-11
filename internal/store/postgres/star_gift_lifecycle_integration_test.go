@@ -673,13 +673,9 @@ owner_address='', gift_address='', craft_chance_permille=$3 WHERE id=$1`, transf
 	craftedInputAction := starGiftUniqueActionFromEdit(craftedInputEdit)
 	burnedInputEdit := craftedSourceEditForUserAndGift(crafted, owner.ID, secondUpgrade.Unique.ID)
 	burnedInputAction := starGiftUniqueActionFromEdit(burnedInputEdit)
-	// Раунд 46: saved на сервисных сообщениях больше не следует за
-	// «отображается в профиле» — подпись блока стабильна независимо от
-	// статуса отображения, поэтому оба входных сообщения уходят с
-	// saved=false (и отображённый, и скрытый из профиля источник).
 	if craftedInputAction == nil || !craftedInputAction.Gift.Crafted || craftedInputAction.Gift.Burned ||
 		craftedInputAction.Gift.CraftChancePermille != 0 || craftedInputAction.Gift.OfferMinStars != 0 ||
-		craftedInputAction.Saved || craftedInputAction.CanCraftAt != 0 {
+		!craftedInputAction.Saved || craftedInputAction.CanCraftAt != 0 {
 		t.Fatalf("crafted input message projection = %+v", craftedInputAction)
 	}
 	if burnedInputAction == nil || !burnedInputAction.Gift.Burned || burnedInputAction.Gift.CraftChancePermille != 0 ||
@@ -1139,7 +1135,9 @@ WHERE channel_id=$1 AND event_type='send_message' AND message::text LIKE '%star_
 	}
 	starsPage, err := lifecycle.ChannelStarsTransactions(ctx, created.Channel.ID, domain.StarsTransactionQuery{Limit: 20})
 	if err != nil || starsPage.Balance != 20 || len(starsPage.Transactions) != 1 ||
-		starsPage.Transactions[0].Amount != 20 || starsPage.Transactions[0].Reason != domain.StarsReasonGift {
+		// Раунд 30: конвертация — продажа (reason='gift_convert'), клиент не
+		// рисует «подарок от пользователя» по зачислению конвертации.
+		starsPage.Transactions[0].Amount != 20 || starsPage.Transactions[0].Reason != domain.StarsReasonGiftConvert {
 		t.Fatalf("channel stars transaction projection = %+v err %v", starsPage, err)
 	}
 	if _, err := lifecycle.ConvertStarGift(ctx, domain.StarGiftConvertRequest{ActorUserID: actor.ID,

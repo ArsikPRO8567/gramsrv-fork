@@ -56,23 +56,30 @@ WHERE NOT refunded AND (
     (reason = 'premium' AND title = 'Telegram Premium refund') OR
     (reason = 'suggested_post' AND title = 'Suggested post refund'));
 
--- ton_transactions не имеет колонки title: зачисление по suggested_post всегда
--- является возвратом плательщику (дебет — оплата, канал получает свой процент в
--- channel_ton_transactions).
+-- ton_transactions/channel_ton_transactions не имеют колонки title (0095/0098):
+-- зачисление по suggested_post/gift_offer всегда является возвратом плательщику
+-- (дебет — оплата, канал получает свой процент в channel_ton_transactions).
 UPDATE public.ton_transactions SET refunded = true
 WHERE NOT refunded AND amount_nanoton > 0 AND (
     reason = 'gift_offer' OR reason = 'gift_offer_refund_account_deleted' OR
     reason = 'suggested_post');
 
+UPDATE public.channel_ton_transactions SET refunded = true
+WHERE NOT refunded AND amount_nanoton > 0 AND reason = 'suggested_post';
+
 -- Конвертация подарка в звёзды — продажа, а не получение подарка: клиенты по
 -- reason='gift' с зачислением рисуют подпись «подарок от пользователя», для
 -- конвертации выделен отдельный reason 'gift_convert' (stargift без флага
 -- gift). Исторические строки конвертации переименовываются по их маркеру.
--- ВАЖНО: переименование касается только stars_transactions — у ton_transactions
--- НЕТ колонки title (исторические конвертации шли только в Stars), UPDATE по
--- title там падает с SQLSTATE 42703 и ломает всю миграцию на свежей базе.
 UPDATE public.stars_transactions SET reason = 'gift_convert'
 WHERE reason = 'gift' AND title = 'Star gift conversion';
+
+-- Таблица ton_transactions не хранит заголовок: исторические строки
+-- конвертации опознаются по реестру star_gift_conversions (actor + дата).
+UPDATE public.ton_transactions t SET reason = 'gift_convert'
+WHERE t.reason = 'gift' AND t.amount_nanoton > 0 AND EXISTS (
+    SELECT 1 FROM public.star_gift_conversions c
+    WHERE c.actor_user_id = t.user_id AND c.converted_at = t.date);
 
 CREATE UNIQUE INDEX IF NOT EXISTS stars_transactions_transaction_id_uidx
     ON public.stars_transactions(transaction_id) WHERE transaction_id <> '';

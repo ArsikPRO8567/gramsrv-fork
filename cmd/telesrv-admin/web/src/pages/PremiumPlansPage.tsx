@@ -13,13 +13,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
-import { BotPicker, ChannelPicker, UserPicker } from "../components/EntityPicker";
-import { GrantBalanceButton } from "../components/GrantBalanceButton";
+import { UserPicker } from "../components/EntityPicker";
 import { Alert, Badge, EmptyRow, PageFrame, SectionHead } from "../components/ui";
-import { toInt } from "../lib/format";
 import { useI18n } from "../i18n";
-import type { AccountRow, BotRow, ChannelRow, PremiumPlan, PaymentCard, StarsPurchaseOption } from "../types";
-import { PaymentCardsBlock, StarsOptionsBlock } from "./PaymentBlocks";
+import type { AccountRow, PremiumPlan } from "../types";
 
 function newPlan(label: string): PremiumPlan {
   return {
@@ -55,31 +52,17 @@ function validPlan(plan: PremiumPlan): boolean {
 export function PremiumPlansPage() {
   const { t } = useI18n();
   const [plans, setPlans] = useState<PremiumPlan[]>([]);
-  const [cards, setCards] = useState<PaymentCard[]>([]);
-  const [options, setOptions] = useState<StarsPurchaseOption[]>([]);
   const [draft, setDraft] = useState<PremiumPlan | null>(null);
   const [selectedUser, setSelectedUser] = useState<AccountRow | null>(null);
-  // Раунд 56: устаревшая быстрая выдача звёзд удалена — звёзды и TON
-  // выдаются блоком «Выдача звёзд и TON» ниже (GrantBalanceButton).
+  const [starsAmount, setStarsAmount] = useState("1000");
   const [premiumMonths, setPremiumMonths] = useState("1");
-  // Раунд 65: блок выдачи Premium приведён к возможностям вкладки «Аккаунты» —
-  // настраиваемые отправитель/получатель, типы пиров «от»/«для» и режимы
-  // гифткода/приза (сервер forwarding — grant-premium API раунда 65).
-  const [premiumSender, setPremiumSender] = useState("");
-  const [premiumRecipient, setPremiumRecipient] = useState("");
-  const [premiumSenderPeerType, setPremiumSenderPeerType] = useState<"user" | "channel">("user");
-  const [premiumRecipientPeerType, setPremiumRecipientPeerType] = useState<"user" | "channel">("user");
+  // Гифткод-выдача Premium: официальное messageActionGiftCode от 777000.
   const [premiumAsGiftcode, setPremiumAsGiftcode] = useState(false);
-  const [premiumAsPrize, setPremiumAsPrize] = useState(false);
+  const [premiumSender, setPremiumSender] = useState("777000");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  // Раунд 55: расширенная выдача звёзд/TON произвольной цели (аккаунт, бот,
-  // канал или группа) — GrantBalanceButton с полным набором настроек.
-  const [grantKind, setGrantKind] = useState<"account" | "bot" | "channel" | "group">("account");
-  const [grantAccount, setGrantAccount] = useState<AccountRow | null>(null);
-  const [grantBot, setGrantBot] = useState<BotRow | null>(null);
-  const [grantChannel, setGrantChannel] = useState<ChannelRow | null>(null);
 
+  const parsedStars = Number(starsAmount);
   const parsedMonths = Number(premiumMonths);
   const selectedUserID = selectedUser?.ID ?? 0;
   const enabledPlans = plans.filter((plan) => plan.Enabled).length;
@@ -88,12 +71,8 @@ export function PremiumPlansPage() {
     setLoading(true);
     setError("");
     try {
-      const [catalog, cardList, optionList] = await Promise.all([
-        api.premiumPlans(), api.paymentCards(), api.starsOptions()
-      ]);
+      const catalog = await api.premiumPlans();
       setPlans(catalog.plans ?? []);
-      setCards(cardList.cards ?? []);
-      setOptions(optionList.options ?? []);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -211,6 +190,22 @@ export function PremiumPlansPage() {
             <UserPicker variant="dropdown" label={t("premium.userID")} value={selectedUser} onChange={setSelectedUser} />
           </div>
 
+          <div className="premium-quick-action stars">
+            <div className="premium-quick-action-head">
+              <span><Coins size={14} /></span><strong>{t("premium.starsAmount")}</strong>
+            </div>
+            <div className="premium-quick-action-control">
+              <input aria-label={t("premium.starsAmount")} type="number" min={1} value={starsAmount}
+                onChange={(event) => setStarsAmount(event.target.value)} />
+              <div className="premium-action-submit">
+                <ActionButton compact tone="neutral" icon={<Coins size={14} />} label={t("premium.grantStars")}
+                  path="/api/actions/grant-stars"
+                  disabled={!selectedUserID || !Number.isSafeInteger(parsedStars) || parsedStars <= 0}
+                  payload={() => ({ user_id: selectedUserID, amount: parsedStars })} />
+              </div>
+            </div>
+          </div>
+
           <div className="premium-quick-action premium">
             <div className="premium-quick-action-head">
               <span><Crown size={14} /></span><strong>{t("premium.months")}</strong>
@@ -225,125 +220,28 @@ export function PremiumPlansPage() {
                   payload={() => ({
                     user_id: selectedUserID,
                     months: parsedMonths,
-                    sender_user_id: toInt(premiumSender) || undefined,
-                    recipient_user_id: toInt(premiumRecipient) || undefined,
-                    sender_peer_type: premiumSenderPeerType === "channel" ? "channel" : undefined,
-                    recipient_peer_type: premiumRecipientPeerType === "channel" ? "channel" : undefined,
-                    as_giftcode: premiumAsGiftcode || undefined,
-                    as_prize: premiumAsPrize || undefined,
+                    as_giftcode: premiumAsGiftcode,
+                    sender_user_id: Number(premiumSender) || 777000
                   })} />
               </div>
             </div>
-            {/* Раунд 65: расширенная выдача — «от»/«для», peer-типы, гифткод/приз. */}
-            <label className="duration-field">
-              <span>{t("account.premiumSender")}</span>
-              <input
-                aria-label={t("account.premiumSenderAria")}
-                value={premiumSender}
-                onChange={(event) => setPremiumSender(event.target.value)}
-                type="number"
-                min="0"
-                placeholder="777000"
-              />
+            <label className="gift-switch" style={{ marginTop: 8 }}>
+              <input type="checkbox" checked={premiumAsGiftcode}
+                onChange={(event) => setPremiumAsGiftcode(event.target.checked)} />
+              <span className="gift-switch-track"><span></span></span>
+              <span>{t("premium.grantAsGiftcode")}</span>
             </label>
-            <label className="duration-field">
-              <span>{t("account.premiumRecipient")}</span>
-              <input
-                aria-label={t("account.premiumRecipientAria")}
-                value={premiumRecipient}
-                onChange={(event) => setPremiumRecipient(event.target.value)}
-                type="number"
-                min="0"
-                placeholder={selectedUserID ? String(selectedUserID) : ""}
-              />
-            </label>
-            <div className="peer-types-block">
-              <div className="dock-title">{t("account.premiumPeerTypes")}</div>
-              <label className="duration-field">
-                <span>{t("account.premiumSenderPeerType")}</span>
-                <select
-                  aria-label={t("account.premiumSenderPeerType")}
-                  value={premiumSenderPeerType}
-                  onChange={(event) => setPremiumSenderPeerType(event.target.value === "channel" ? "channel" : "user")}
-                >
-                  <option value="user">{t("account.premiumPeerUser")}</option>
-                  <option value="channel">{t("account.premiumPeerChannel")}</option>
-                </select>
+            {premiumAsGiftcode && (
+              <label className="form-field" style={{ marginTop: 8 }}>
+                <span>{t("premium.giftcodeSender")}</span>
+                <input type="number" min={0} value={premiumSender}
+                  onChange={(event) => setPremiumSender(event.target.value)} />
+                <small className="field-hint">{t("premium.giftcodeSenderHint")}</small>
               </label>
-              <label className="duration-field">
-                <span>{t("account.premiumRecipientPeerType")}</span>
-                <select
-                  aria-label={t("account.premiumRecipientPeerType")}
-                  value={premiumRecipientPeerType}
-                  onChange={(event) => setPremiumRecipientPeerType(event.target.value === "channel" ? "channel" : "user")}
-                >
-                  <option value="user">{t("account.premiumPeerUser")}</option>
-                  <option value="channel">{t("account.premiumPeerChannel")}</option>
-                </select>
-              </label>
-            </div>
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={premiumAsGiftcode}
-                onChange={(event) => setPremiumAsGiftcode(event.target.checked)}
-              />
-              <span>{t("account.premiumAsGiftcode")}</span>
-            </label>
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={premiumAsPrize}
-                onChange={(event) => setPremiumAsPrize(event.target.checked)}
-              />
-              <span>{t("account.premiumAsPrize")}</span>
-            </label>
+            )}
           </div>
         </div>
       </section>
-
-      <section className="surface premium-operations-compact">
-        <SectionHead title={t("premium.grantBalance")} text={t("premium.grantBalanceHint")} />
-        <div className="premium-operation-bar">
-          <div className="premium-account-picker">
-            <label className="form-field">
-              <span>{t("premium.target")}</span>
-              <select value={grantKind} onChange={(event) => {
-                setGrantKind(event.target.value as typeof grantKind);
-                setGrantAccount(null);
-                setGrantBot(null);
-                setGrantChannel(null);
-              }}>
-                <option value="account">{t("premium.targetAccount")}</option>
-                <option value="bot">{t("premium.targetBot")}</option>
-                <option value="channel">{t("premium.targetChannel")}</option>
-                <option value="group">{t("premium.targetGroup")}</option>
-              </select>
-            </label>
-          </div>
-        </div>
-        {grantKind === "account" && (
-          <UserPicker variant="dropdown" label={t("premium.targetAccount")} value={grantAccount} onChange={setGrantAccount} />
-        )}
-        {grantKind === "bot" && (
-          <BotPicker label={t("premium.targetBot")} value={grantBot} onChange={setGrantBot} />
-        )}
-        {(grantKind === "channel" || grantKind === "group") && (
-          <ChannelPicker label={grantKind === "channel" ? t("premium.targetChannel") : t("premium.targetGroup")}
-            value={grantChannel} onChange={setGrantChannel} />
-        )}
-        <div className="premium-operations-actions">
-          <GrantBalanceButton
-            label={t("premium.grantBalance")}
-            userId={grantKind === "account" ? grantAccount?.ID : grantKind === "bot" ? grantBot?.ID : undefined}
-            channelId={grantKind === "channel" || grantKind === "group" ? grantChannel?.ID : undefined}
-          />
-        </div>
-      </section>
-
-<PaymentCardsBlock cards={cards} onReload={() => void load()} />
-
-      <StarsOptionsBlock options={options} onReload={() => void load()} />
 
       <section className="surface premium-catalog-compact">
         <SectionHead title={t("premium.catalog")} text={t("premium.catalogHint")} action={

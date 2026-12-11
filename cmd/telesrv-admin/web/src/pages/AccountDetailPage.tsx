@@ -1,11 +1,10 @@
-import { ArrowLeft, BadgeCheck, CircleAlert, ImagePlus, Sparkles } from "lucide-react";
+import { ArrowLeft, BadgeCheck, CircleAlert, ImagePlus, Sparkles, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
 import { Avatar } from "../components/Avatar";
 import { AvatarModal } from "../components/AvatarModal";
 import { AuthorizationTable } from "../components/AuthorizationTable";
-import { GrantBalanceButton } from "../components/GrantBalanceButton";
 import { Alert, AuditTable, Badge, LoadingSurface, PageFrame, SectionHead, SplitLayout, Summary, UsernameCell } from "../components/ui";
 import { ScamFakeActions, ScamFakeBadges } from "../components/flags";
 import { ColorAction, EmojiStatusAction, LoginEmailAction, PhoneAction, ProfileAction, SupportAction, UsernameAction } from "../components/attributes";
@@ -20,16 +19,9 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [months, setMonths] = useState("1");
-  // Раунд 62: настраиваемая выдача premium — отправитель/получатель, гифткод/приз.
-  const [premiumSender, setPremiumSender] = useState("");
-  const [premiumRecipient, setPremiumRecipient] = useState("");
-  // Раунд 64: настройка типов пира строк «от» и «для» гифткода —
-  // каждый либо пользователь, либо канал; переносятся в данные гифткода
-  // (payments.checkedGiftCode from_id/to_id).
-  const [premiumSenderPeerType, setPremiumSenderPeerType] = useState<"user" | "channel">("user");
-  const [premiumRecipientPeerType, setPremiumRecipientPeerType] = useState<"user" | "channel">("user");
-  const [premiumAsGiftcode, setPremiumAsGiftcode] = useState(false);
-  const [premiumAsPrize, setPremiumAsPrize] = useState(false);
+  const [starsAmount, setStarsAmount] = useState("1000");
+  const [asGiftcode, setAsGiftcode] = useState(false);
+  const [giftcodeSender, setGiftcodeSender] = useState("777000");
   const [freezeUntil, setFreezeUntil] = useState(() => toDateTimeLocal(new Date(Date.now() + 7 * 86400_000)));
   const [freezeAppealURL, setFreezeAppealURL] = useState("");
   const [avatarOpen, setAvatarOpen] = useState(false);
@@ -175,70 +167,6 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 max="120"
               />
             </label>
-            <label className="duration-field">
-              <span>{t("account.premiumSender")}</span>
-              <input
-                aria-label={t("account.premiumSenderAria")}
-                value={premiumSender}
-                onChange={(event) => setPremiumSender(event.target.value)}
-                type="number"
-                min="0"
-                placeholder="777000"
-              />
-            </label>
-            <label className="duration-field">
-              <span>{t("account.premiumRecipient")}</span>
-              <input
-                aria-label={t("account.premiumRecipientAria")}
-                value={premiumRecipient}
-                onChange={(event) => setPremiumRecipient(event.target.value)}
-                type="number"
-                min="0"
-                placeholder={String(account.ID)}
-              />
-            </label>
-            {/* Раунд 64: отдельный блок настройки типов пира «от»/«для». */}
-            <div className="peer-types-block">
-              <div className="dock-title">{t("account.premiumPeerTypes")}</div>
-              <label className="duration-field">
-                <span>{t("account.premiumSenderPeerType")}</span>
-                <select
-                  aria-label={t("account.premiumSenderPeerType")}
-                  value={premiumSenderPeerType}
-                  onChange={(event) => setPremiumSenderPeerType(event.target.value === "channel" ? "channel" : "user")}
-                >
-                  <option value="user">{t("account.premiumPeerUser")}</option>
-                  <option value="channel">{t("account.premiumPeerChannel")}</option>
-                </select>
-              </label>
-              <label className="duration-field">
-                <span>{t("account.premiumRecipientPeerType")}</span>
-                <select
-                  aria-label={t("account.premiumRecipientPeerType")}
-                  value={premiumRecipientPeerType}
-                  onChange={(event) => setPremiumRecipientPeerType(event.target.value === "channel" ? "channel" : "user")}
-                >
-                  <option value="user">{t("account.premiumPeerUser")}</option>
-                  <option value="channel">{t("account.premiumPeerChannel")}</option>
-                </select>
-              </label>
-            </div>
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={premiumAsGiftcode}
-                onChange={(event) => setPremiumAsGiftcode(event.target.checked)}
-              />
-              <span>{t("account.premiumAsGiftcode")}</span>
-            </label>
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={premiumAsPrize}
-                onChange={(event) => setPremiumAsPrize(event.target.checked)}
-              />
-              <span>{t("account.premiumAsPrize")}</span>
-            </label>
             <div className="action-stack">
               <ActionButton
                 label={t("account.setPremium")}
@@ -248,15 +176,25 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 payload={() => ({
                   user_id: account.ID,
                   months: toInt(months),
-                  sender_user_id: toInt(premiumSender) || undefined,
-                  recipient_user_id: toInt(premiumRecipient) || undefined,
-                  sender_peer_type: premiumSenderPeerType === "channel" ? "channel" : undefined,
-                  recipient_peer_type: premiumRecipientPeerType === "channel" ? "channel" : undefined,
-                  as_giftcode: premiumAsGiftcode || undefined,
-                  as_prize: premiumAsPrize || undefined,
+                  as_giftcode: asGiftcode,
+                  sender_user_id: Number(giftcodeSender) || 777000
                 })}
                 onDone={load}
               />
+              <label className="gift-switch">
+                <input type="checkbox" checked={asGiftcode}
+                  onChange={(event) => setAsGiftcode(event.target.checked)} />
+                <span className="gift-switch-track"><span></span></span>
+                <span>{t("premium.grantAsGiftcode")}</span>
+              </label>
+              {asGiftcode && (
+                <label className="duration-field">
+                  <span>{t("premium.giftcodeSender")}</span>
+                  <input aria-label={t("premium.giftcodeSender")} value={giftcodeSender}
+                    onChange={(event) => setGiftcodeSender(event.target.value)}
+                    type="number" min="0" />
+                </label>
+              )}
               <ActionButton
                 label={t("account.clearPremium")}
                 icon={<Sparkles size={15} />}
@@ -265,9 +203,23 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 payload={() => ({ user_id: account.ID, months: 0 })}
                 onDone={load}
               />
-              <GrantBalanceButton
+              <label className="duration-field">
+                <span>{t("account.starsAmount")}</span>
+                <input
+                  aria-label={t("account.starsAmountAria")}
+                  value={starsAmount}
+                  onChange={(event) => setStarsAmount(event.target.value)}
+                  type="number"
+                  min="1"
+                  max="1000000000"
+                />
+              </label>
+              <ActionButton
                 label={t("account.grantStars")}
-                userId={account.ID}
+                icon={<Star size={15} />}
+                tone="warn"
+                path="/api/actions/grant-stars"
+                payload={() => ({ user_id: account.ID, amount: toInt(starsAmount) })}
                 onDone={load}
               />
               <ActionButton

@@ -28,19 +28,6 @@ type StarsStore interface {
 	ListTransactionsByID(ctx context.Context, userID int64, ids []string) ([]domain.StarsTransaction, error)
 	// ListTransactions 按方向与顺序做 keyset 分页，返回一页流水 + 当前余额。
 	ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
-	// RefundPaidMessages возвращает плательщику звёзды за ещё не возвращённые
-	// платные сообщения (раунд 60): сумма ограничена нетто-остатком платежей и
-	// текущим балансом получателя и кратна целым сообщениям; исходные проводки
-	// НЕ изменяются — возврат создаёт новые парные записи (refunded=true) у
-	// обеих сторон.
-	RefundPaidMessages(ctx context.Context, ownerUserID, payerUserID int64, date int) (domain.PaidMessagesRefund, error)
-	// PaidMessagesRevenue возвращает сумму непогашенных (не refund'нутых) платежей
-	// payer'а за сообщения в адрес peer'а (user или канал-родитель monoforum).
-	PaidMessagesRevenue(ctx context.Context, payerUserID int64, peer domain.Peer) (int64, error)
-	// RefundablePaidMessagesRevenue возвращает сумму, доступную к возврату
-	// получателем платных сообщений (account.getPaidMessagesRevenue, раунд 60):
-	// тот же расчёт, что и в RefundPaidMessages, но без записи.
-	RefundablePaidMessagesRevenue(ctx context.Context, ownerUserID, payerUserID int64) (int64, error)
 }
 
 // StarsPurchaseStore owns fiat self-topup, friend-gift and giveaway-launch
@@ -55,4 +42,21 @@ type StarsPurchaseStore interface {
 // forcing lightweight purchase-store fakes to implement the read model.
 type StarsGiveawayStore interface {
 	GetStarsGiveawayInfo(context.Context, int64, int64, int, int) (domain.StarsGiveawayInfo, error)
+}
+
+// ChannelGiveawayStore — жизненный цикл розыгрышей обоих типов: запуск
+// (кампания + две публикации), завершение (победители без ботов/админов,
+// призы, результаты) и предоплаченные слоты (boostsStatus / launchPrepaid).
+type ChannelGiveawayStore interface {
+	CreateChannelGiveaway(ctx context.Context, giveaway domain.ChannelGiveaway) (domain.ChannelGiveaway, error)
+	ChannelGiveawayByLaunchMessage(ctx context.Context, channelID int64, messageID int) (domain.ChannelGiveaway, bool, error)
+	// CompleteDueChannelGiveaways завершает все истёкшие активные кампании
+	// канала: выбирает победителей (боты/админы исключены), начисляет призы и
+	// публикует результаты согласно WinnersVisible.
+	CompleteDueChannelGiveaways(ctx context.Context, channelID int64, now int) ([]domain.ChannelGiveawayCompletion, error)
+	// PrepaidGiveawayCredits — предоплаченные слоты пользователя; Grant
+	// используется админкой, Consume — payments.launchPrepaidGiveaway.
+	PrepaidGiveawayCredits(ctx context.Context, userID int64) ([]domain.PrepaidGiveawayCredit, error)
+	GrantPrepaidGiveawayCredit(ctx context.Context, credit domain.PrepaidGiveawayCredit) (domain.PrepaidGiveawayCredit, error)
+	ConsumePrepaidGiveawayCredit(ctx context.Context, userID, creditID, campaignID int64, now int) (domain.PrepaidGiveawayCredit, error)
 }

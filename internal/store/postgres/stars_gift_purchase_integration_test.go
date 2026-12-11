@@ -248,6 +248,7 @@ func TestStarsGiveawayPurchaseAtomicChannelPTSReplayAndInfoPostgres(t *testing.T
 	}
 	channelID := created.Channel.ID
 	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM channel_giveaways WHERE buyer_user_id=$1", owner.ID)
 		_, _ = pool.Exec(ctx, "DELETE FROM stars_giveaways WHERE buyer_user_id=$1", owner.ID)
 		_, _ = pool.Exec(ctx, "DELETE FROM stars_purchase_commands WHERE buyer_user_id=$1", owner.ID)
 		_, _ = pool.Exec(ctx, "DELETE FROM stars_purchase_forms WHERE buyer_user_id=$1", owner.ID)
@@ -277,7 +278,9 @@ func TestStarsGiveawayPurchaseAtomicChannelPTSReplayAndInfoPostgres(t *testing.T
 	}, Date: 1_700_000_200}
 	first, replay := purchaseStarsTwiceConcurrently(t, ctx, store, req)
 	if first.Duplicate || first.TransactionID == "" || first.ChannelSend.Event.PtsCount != 1 ||
-		first.ChannelSend.Event.Pts != before.Pts+1 || first.ChannelSend.Message.Media == nil ||
+		// Официальный порядок запуска: launch-сервис → карточка (2 события pts).
+		first.ChannelSend.Event.Pts != before.Pts+2 || first.LaunchSend.Message.ID == 0 ||
+		first.ChannelSend.Message.Media == nil ||
 		first.ChannelSend.Message.Media.Giveaway == nil {
 		t.Fatalf("first giveaway result=%+v before_pts=%d", first, before.Pts)
 	}
@@ -289,9 +292,10 @@ func TestStarsGiveawayPurchaseAtomicChannelPTSReplayAndInfoPostgres(t *testing.T
 	difference, err := channels.ListChannelDifference(ctx, domain.ChannelDifferenceRequest{
 		UserID: member.ID, ChannelID: channelID, Pts: before.Pts, Limit: 10,
 	})
-	if err != nil || difference.Pts != first.ChannelSend.Event.Pts || len(difference.Events) != 1 || len(difference.NewMessages) != 1 ||
-		difference.NewMessages[0].Media == nil || difference.NewMessages[0].Media.Giveaway == nil ||
-		difference.NewMessages[0].Media.Giveaway.Stars != 1000 {
+	if err != nil || difference.Pts != first.ChannelSend.Event.Pts || len(difference.Events) != 2 || len(difference.NewMessages) != 2 ||
+		difference.NewMessages[0].Action == nil || difference.NewMessages[0].Action.Type != domain.ChannelActionGiveawayLaunch ||
+		difference.NewMessages[1].Media == nil || difference.NewMessages[1].Media.Giveaway == nil ||
+		difference.NewMessages[1].Media.Giveaway.Stars != 1000 {
 		t.Fatalf("giveaway channel difference=%+v err=%v", difference, err)
 	}
 	if !replay.Duplicate || replay.TransactionID != first.TransactionID ||
@@ -330,9 +334,10 @@ func TestStarsGiveawayPurchaseAtomicChannelPTSReplayAndInfoPostgres(t *testing.T
 		target *int64
 	}{
 		{"SELECT count(*) FROM stars_giveaways WHERE buyer_user_id=$1", []any{owner.ID}, &campaigns},
+		{"SELECT count(*) FROM channel_giveaways WHERE buyer_user_id=$1", []any{owner.ID}, &campaigns},
 		{"SELECT count(*) FROM stars_purchase_commands WHERE buyer_user_id=$1", []any{owner.ID}, &commands},
-		{"SELECT count(*) FROM channel_messages WHERE channel_id=$1 AND id=$2", []any{channelID, first.ChannelSend.Message.ID}, &messages},
-		{"SELECT count(*) FROM channel_update_events WHERE channel_id=$1 AND pts=$2", []any{channelID, first.ChannelSend.Event.Pts}, &events},
+		{"SELECT count(*) FROM channel_messages WHERE channel_id=$1 AND pts>$2", []any{channelID, before.Pts}, &messages},
+		{"SELECT count(*) FROM channel_update_events WHERE channel_id=$1 AND pts>$2", []any{channelID, before.Pts}, &events},
 		{"SELECT count(*) FROM stars_balances WHERE user_id=$1", []any{owner.ID}, &balanceRows},
 		{"SELECT count(*) FROM stars_transactions WHERE user_id=$1", []any{owner.ID}, &txns},
 	}
@@ -341,7 +346,9 @@ func TestStarsGiveawayPurchaseAtomicChannelPTSReplayAndInfoPostgres(t *testing.T
 			t.Fatalf("footprint query %q: %v", item.query, err)
 		}
 	}
-	if campaigns != 1 || commands != 1 || messages != 1 || events != 1 || balanceRows != 0 || txns != 0 {
+	// stars_giveaways и channel_giveaways обе получают кампанию; launch+карточка =
+	// 2 сообщения и 2 события.
+	if campaigns != 1 || commands != 1 || messages != 2 || events != 2 || balanceRows != 0 || txns != 0 {
 		t.Fatalf("footprint campaigns=%d commands=%d messages=%d events=%d balances=%d txns=%d", campaigns, commands, messages, events, balanceRows, txns)
 	}
 	ownerInfo, err := store.GetStarsGiveawayInfo(ctx, owner.ID, channelID, first.ChannelSend.Message.ID, 1_700_000_300)
