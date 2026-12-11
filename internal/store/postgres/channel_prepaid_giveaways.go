@@ -112,9 +112,33 @@ func (s *ChannelStore) GetPrepaidGiveawayByID(ctx context.Context, giveawayID in
         return g, nil
 }
 
+// starsGiveawayPurposeJSON сериализует полный снимок цели звёздного розыгрыша
+// (StarsGiveawayPurchase с тегами boost_peer/users/per_user_stars/until_date/
+// winners_are_visible/…) плюс служебные ключи (prepaid). Раунд 67: раньше
+// предоплаченный запуск сохранял только {prepaid,users,per_user,yearly_boosts},
+// из-за чего completeStarsGiveaway не видел winners_are_visible/until_date/
+// only_new_subscribers/countries (в итогах был пустой список победителей и
+// нулевая until_date), а GetStarsGiveawayInfo отбрасывал кампанию без
+// boost_peer и отвечал 406 STARS_FORM_AMOUNT_MISMATCH.
+func starsGiveawayPurposeJSON(purpose domain.StarsGiveawayPurchase, extra map[string]any) ([]byte, error) {
+        raw, err := json.Marshal(purpose)
+        if err != nil {
+                return nil, err
+        }
+        obj := map[string]any{}
+        if err := json.Unmarshal(raw, &obj); err != nil {
+                return nil, err
+        }
+        for key, value := range extra {
+                obj[key] = value
+        }
+        return json.Marshal(obj)
+}
+
 // LaunchPrepaidStarsGiveaway атомарно потребляет предоплаченный звёздный
-// розыгрыш: публикует сообщение розыгрыша в канале, создаёт запись кампании
-// stars_giveaways и переводит запись в статус launched.
+// розыгрыш: публикует сервисное сообщение messageActionGiveawayLaunch, затем
+// карточку messageMediaGiveaway, создаёт запись кампании stars_giveaways и
+// переводит запись в статус launched.
 func (s *StarsPurchaseStore) LaunchPrepaidStarsGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error) {
         if s == nil || s.db == nil || s.channels == nil || prepaid.Kind != domain.PrepaidGiveawayStars ||
                 prepaid.Status != domain.PrepaidGiveawayAvailable || prepaid.ChannelID != giveaway.BoostPeer.ID ||
@@ -122,6 +146,10 @@ func (s *StarsPurchaseStore) LaunchPrepaidStarsGiveaway(ctx context.Context, lau
                 return domain.StarsPurchaseResult{}, domain.ErrPrepaidGiveawayUnavailable
         }
         result := domain.StarsPurchaseResult{TransactionID: fmt.Sprintf("prepaid-stars-giveaway:%d", prepaid.GiveawayID)}
+        // Раунд 67: официальный порядок публикаций — сначала
+        // messageActionGiveawayLaunch, затем карточка (дампы официального сервера).
+        // Ошибка пуша не отменяет запуск карточки.
+        _ = s.sendGiveawayLaunchMessage(ctx, launcherUserID, prepaid.ChannelID, prepaid.Stars, date)
         sendReq := domain.SendChannelMessageRequest{
                 UserID: launcherUserID, ChannelID: prepaid.ChannelID,
                 RandomID: giveaway.RandomID, Date: date,
@@ -136,11 +164,14 @@ func (s *StarsPurchaseStore) LaunchPrepaidStarsGiveaway(ctx context.Context, lau
                         // Синтетическая форма: stars_giveaways ссылаются FK на
                         // stars_purchase_forms. Prepaid-запуск не создаёт оплату, поэтому
                         // форма минимально валидна (kind=giveaway, amount=1 цент).
-                        purposeJSON, err := json.Marshal(map[string]any{
-                                "prepaid":       prepaid.GiveawayID,
-                                "users":         prepaid.Quantity,
-                                "per_user":      prepaid.PerUserStars(),
-                                "yearly_boosts": giveaway.YearlyBoosts,
+                        // Раунд 67: purpose_json несёт полный снимок цели — иначе
+                        // завершение не знает winners_are_visible/until_date и статус
+                        // getGiveawayInfo отбрасывает кампанию (406).
+                        formPurpose := giveaway
+                        formPurpose.Users = prepaid.Quantity
+                        formPurpose.PerUserStars = prepaid.PerUserStars()
+                        purposeJSON, err := starsGiveawayPurposeJSON(formPurpose, map[string]any{
+                                "prepaid": prepaid.GiveawayID,
                         })
                         if err != nil {
                                 return err
@@ -175,11 +206,11 @@ WHERE giveaway_id=$1 AND status='available'`, prepaid.GiveawayID, launcherUserID
                         if tag.RowsAffected() != 1 {
                                 return domain.ErrPrepaidGiveawayUnavailable
                         }
-                        purposeJSON, err := json.Marshal(map[string]any{
-                                "prepaid":       prepaid.GiveawayID,
-                                "users":         prepaid.Quantity,
-                                "per_user":      prepaid.PerUserStars(),
-                                "yearly_boosts": giveaway.YearlyBoosts,
+                        formPurpose := giveaway
+                        formPurpose.Users = prepaid.Quantity
+                        formPurpose.PerUserStars = prepaid.PerUserStars()
+                        purposeJSON, err := starsGiveawayPurposeJSON(formPurpose, map[string]any{
+                                "prepaid": prepaid.GiveawayID,
                         })
                         if err != nil {
                                 return err
@@ -204,19 +235,16 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'active',$12)`,
                 return domain.StarsPurchaseResult{}, err
         }
         result.ChannelSend = sent
-        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте
-        // предоплаченного звёздного розыгрыша — только в главном канале.
-        _ = s.sendGiveawayLaunchMessage(ctx, launcherUserID, prepaid.ChannelID, prepaid.Stars, date)
         return result, nil
 }
 
 // LaunchPrepaidPremiumGiveaway атомарно потребляет предоплаченный
-// подписочный (premium) розыгрыш: публикует messageMediaGiveaway с months в
-// канале, создаёт запись кампании premium_giveaways (воркер разыграет
-// победителей после until_date — тот же жизненный цикл, что у оплаченного
-// розыгрыша) и переводит запись в статус launched. Раунд 64: раньше
-// предоплаченный premium-розыгрыш только публиковал сообщение — кампания не
-// создавалась и победители не разыгрывались никогда.
+// подписочный (premium) розыгрыш: публикует messageActionGiveawayLaunch, затем
+// messageMediaGiveaway с months в канале, создаёт запись кампании
+// premium_giveaways (воркер разыграет победителей после until_date — тот же
+// жизненный цикл, что у оплаченного розыгрыша) и переводит запись в статус
+// launched. Раунд 64: раньше предоплаченный premium-розыгрыш только публиковал
+// сообщение — кампания не создавалась и победители не разыгрывались никогда.
 func (s *StarsPurchaseStore) LaunchPrepaidPremiumGiveaway(ctx context.Context, launcherUserID int64, prepaid domain.ChannelPrepaidGiveaway, giveaway domain.StarsGiveawayPurchase, date int) (domain.StarsPurchaseResult, error) {
         if s == nil || s.db == nil || s.channels == nil || prepaid.Kind != domain.PrepaidGiveawayPremium ||
                 prepaid.Status != domain.PrepaidGiveawayAvailable || prepaid.ChannelID != giveaway.BoostPeer.ID ||
@@ -224,6 +252,8 @@ func (s *StarsPurchaseStore) LaunchPrepaidPremiumGiveaway(ctx context.Context, l
                 return domain.StarsPurchaseResult{}, domain.ErrPrepaidGiveawayUnavailable
         }
         result := domain.StarsPurchaseResult{TransactionID: fmt.Sprintf("prepaid-premium-giveaway:%d", prepaid.GiveawayID)}
+        // Раунд 67: официальный порядок — launch-сообщение перед карточкой.
+        _ = s.sendGiveawayLaunchMessage(ctx, launcherUserID, prepaid.ChannelID, 0, date)
         sendReq := domain.SendChannelMessageRequest{
                 UserID: launcherUserID, ChannelID: prepaid.ChannelID,
                 RandomID: giveaway.RandomID, Date: date,
@@ -296,8 +326,5 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active',to_timestamp($14))`,
                 return domain.StarsPurchaseResult{}, err
         }
         result.ChannelSend = sent
-        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте —
-        // только в главном канале (best-effort).
-        _ = s.sendGiveawayLaunchMessage(ctx, launcherUserID, prepaid.ChannelID, 0, date)
         return result, nil
 }

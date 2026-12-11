@@ -349,6 +349,41 @@ func (s *Service) CompleteDueChannelGiveaways(ctx context.Context, channelID int
 	return facet.CompleteDueChannelGiveaways(ctx, channelID, now)
 }
 
+// CompleteDueStarsGiveaways завершает истёкшие звёздные кампании старого
+// финансового агрегата (stars_giveaways). Раунд 67: прокси в Service — чтобы
+// payments.getGiveawayInfo мог лениво публиковать результаты не только нового
+// движка (channel_giveaways), но и предоплаченных/оплаченных кампаний без
+// минутного ожидания воркера.
+func (s *Service) CompleteDueStarsGiveaways(ctx context.Context, now, limit int) (int, error) {
+	facet := s.giveawayStoreOrNil()
+	if facet == nil {
+		return 0, nil
+	}
+	draw, ok := facet.(interface {
+		CompleteDueStarsGiveaways(context.Context, int, int) (int, error)
+	})
+	if !ok {
+		return 0, nil
+	}
+	return draw.CompleteDueStarsGiveaways(ctx, now, limit)
+}
+
+// CompleteDuePremiumGiveaways завершает истёкшие Premium-кампании
+// (premium_giveaways) — прокси для ленивого завершения в getGiveawayInfo.
+func (s *Service) CompleteDuePremiumGiveaways(ctx context.Context, now, limit int) (int, error) {
+	facet := s.giveawayStoreOrNil()
+	if facet == nil {
+		return 0, nil
+	}
+	draw, ok := facet.(interface {
+		CompleteDuePremiumGiveaways(context.Context, int, int) (int, error)
+	})
+	if !ok {
+		return 0, nil
+	}
+	return draw.CompleteDuePremiumGiveaways(ctx, now, limit)
+}
+
 // PrepaidGiveawayCredits возвращает предоплаченные слоты пользователя.
 func (s *Service) PrepaidGiveawayCredits(ctx context.Context, userID int64) ([]domain.PrepaidGiveawayCredit, error) {
 	facet := s.giveawayStoreOrNil()

@@ -279,6 +279,10 @@ func (s *StarsPurchaseStore) completeOneChannelGiveaway(ctx context.Context, giv
 			// иначе — service-сообщение messageActionGiveawayResults только с
 			// количеством победителей и нераспределённых призов.
 			if giveaway.WinnersVisible {
+				// Раунд 67: заготовка service-действия обязательна сбрасывается —
+				// сообщение с Action и Media одновременно проектируется как
+				// MessageService, и карточка с победителями терялась.
+				req.Action = nil
 				req.Media = &domain.MessageMedia{Kind: domain.MessageMediaKindGiveawayResults,
 					GiveawayResults: &domain.MessageGiveawayResults{
 						ChannelID:          giveaway.ChannelID,
@@ -622,7 +626,7 @@ func (s *StarsPurchaseStore) IssueGiveawayLaunchForm(ctx context.Context, form d
 		var buyerAny, currencyAny any = form.BuyerUserID, form.Currency
 		tag, err := s.db.Exec(ctx, `
 INSERT INTO giveaway_launch_forms
-	(buyer_user_id,form_id,months,quantity,currency,amount,purpose_json,issued_at,expires_at)
+        (buyer_user_id,form_id,months,quantity,currency,amount,purpose_json,issued_at,expires_at)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
 ON CONFLICT DO NOTHING`,
 			buyerAny, formID, form.Giveaway.Months, form.Giveaway.Quantity, currencyAny,
@@ -710,7 +714,7 @@ FROM giveaway_launch_forms WHERE buyer_user_id=$1 AND form_id=$2`, req.BuyerUser
 	}
 	if _, err := s.db.Exec(ctx, `
 INSERT INTO giveaway_launch_commands
-	(buyer_user_id,form_id,request_fingerprint,campaign_id,created_at)
+        (buyer_user_id,form_id,request_fingerprint,campaign_id,created_at)
 VALUES($1,$2,$3,$4,$5)
 ON CONFLICT (buyer_user_id,form_id) DO NOTHING`,
 		req.BuyerUserID, req.FormID, fingerprint[:], campaign.ID, req.Date); err != nil {

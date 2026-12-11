@@ -84,6 +84,24 @@ func (r *Router) onPaymentsGetGiveawayInfo(ctx context.Context, req *tg.Payments
 			return nil, internalErr()
 		}
 	}
+	// Раунд 67: ленивое завершение кампаний старого движка
+	// (stars_giveaways/premium_giveaways — предоплаченные и оплаченные
+	// розыгрыши). Раньше результаты появлялись только на минутном тике
+	// воркера — клиент видел итоги с задержкой. Best-effort: ошибка не
+	// ломает чтение статуса (воркер повторит попытку).
+	if drawer, ok := r.deps.Stars.(interface {
+		CompleteDueStarsGiveaways(context.Context, int, int) (int, error)
+		CompleteDuePremiumGiveaways(context.Context, int, int) (int, error)
+	}); ok {
+		if _, derr := drawer.CompleteDueStarsGiveaways(ctx, now, 20); derr != nil {
+			r.log.Warn("lazy stars giveaway completion failed",
+				zap.Int64("channel_id", peer.ID), zap.Error(derr))
+		}
+		if _, derr := drawer.CompleteDuePremiumGiveaways(ctx, now, 20); derr != nil {
+			r.log.Warn("lazy premium giveaway completion failed",
+				zap.Int64("channel_id", peer.ID), zap.Error(derr))
+		}
+	}
 	info, err := service.GetGiveawayInfo(ctx, userID, peer.ID, req.MsgID, now)
 	if err != nil {
 		if errors.Is(err, domain.ErrMessageIDInvalid) {

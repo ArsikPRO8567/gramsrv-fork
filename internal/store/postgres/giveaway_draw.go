@@ -50,6 +50,10 @@ func (s *StarsPurchaseStore) purchaseStarsPremiumGiveaway(ctx context.Context, r
         giveaway := *req.Giveaway
         transactionID := fmt.Sprintf("premium-giveaway:%d:%d", req.BuyerUserID, req.FormID)
         result := domain.StarsPurchaseResult{TransactionID: transactionID}
+        // Раунд 67: официальный порядок публикаций — сначала
+        // messageActionGiveawayLaunch, затем карточка messageMediaGiveaway.
+        // Best-effort: ошибка пуша не отменяет оплату и публикацию карточки.
+        _ = s.sendGiveawayLaunchMessage(ctx, req.BuyerUserID, giveaway.BoostPeer.ID, 0, req.Date)
         sendReq := domain.SendChannelMessageRequest{
                 UserID: req.BuyerUserID, ChannelID: giveaway.BoostPeer.ID,
                 RandomID: giveaway.RandomID, Date: req.Date,
@@ -145,9 +149,6 @@ VALUES($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7,$8,$9,$10,$11)`,
                 return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
         }
         result.ChannelSend = sent
-        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте
-        // розыгрыша — только в главном канале (best-effort, не откатывает оплату).
-        _ = s.sendGiveawayLaunchMessage(ctx, req.BuyerUserID, giveaway.BoostPeer.ID, 0, req.Date)
         return result, nil
 }
 
@@ -178,7 +179,7 @@ func (s *StarsPurchaseStore) CompleteDueStarsGiveaways(ctx context.Context, now,
         }
         rows, err := s.db.Query(ctx, `
 SELECT id, buyer_user_id, channel_id, launch_message_id, stars, users, per_user_stars,
-COALESCE(created_at, 0), purpose_json
+COALESCE(created_at, 0), until_date, purpose_json
 FROM stars_giveaways WHERE state='active' AND until_date <= $1 ORDER BY until_date, id LIMIT $2`, now, clampDrawLimit(limit))
         if err != nil {
                 return 0, fmt.Errorf("scan due stars giveaways: %w", err)
@@ -186,19 +187,22 @@ FROM stars_giveaways WHERE state='active' AND until_date <= $1 ORDER BY until_da
         type due struct {
                 id, buyer, channel, stars, perUser int64
                 launch                             int
-                users, createdAt                   int
+                users, createdAt, untilDate        int
                 purpose                            domain.StarsGiveawayPurchase
         }
         var pending []due
         for rows.Next() {
                 var d due
-                var launch, createdAt int64
+                var launch, createdAt, until int64
                 var purposeJSON []byte
-                if err := rows.Scan(&d.id, &d.buyer, &d.channel, &launch, &d.stars, &d.users, &d.perUser, &createdAt, &purposeJSON); err != nil {
+                if err := rows.Scan(&d.id, &d.buyer, &d.channel, &launch, &d.stars, &d.users, &d.perUser, &createdAt, &until, &purposeJSON); err != nil {
                         rows.Close()
                         return 0, fmt.Errorf("scan stars giveaway: %w", err)
                 }
-                d.launch, d.createdAt = int(launch), int(createdAt)
+                // Раунд 67: until_date берётся из колонки — предоплаченные кампании
+                // старых версий не сохраняли её в purpose_json (в итогах была
+                // нулевая дата и клиент не рисовал список победителей).
+                d.launch, d.createdAt, d.untilDate = int(launch), int(createdAt), int(until)
                 _ = json.Unmarshal(purposeJSON, &d.purpose)
                 pending = append(pending, d)
         }
@@ -207,16 +211,20 @@ FROM stars_giveaways WHERE state='active' AND until_date <= $1 ORDER BY until_da
                 return 0, err
         }
         completed := 0
+        var failures []error
         for _, d := range pending {
-                ok, drawErr := s.completeStarsGiveaway(ctx, d.id, d.buyer, d.channel, d.stars, d.perUser, d.launch, d.users, d.createdAt, d.purpose, now)
+                ok, drawErr := s.completeStarsGiveaway(ctx, d.id, d.buyer, d.channel, d.stars, d.perUser, d.launch, d.users, d.createdAt, d.untilDate, d.purpose, now)
                 if drawErr != nil {
-                        continue // разовая кампания не должна блокировать остальные
+                        // Разовая кампания не должна блокировать остальные, но ошибка
+                        // больше не глотается молча: воркер и lazy-путь видят причину.
+                        failures = append(failures, fmt.Errorf("stars giveaway %d: %w", d.id, drawErr))
+                        continue
                 }
                 if ok {
                         completed++
                 }
         }
-        return completed, nil
+        return completed, errors.Join(failures...)
 }
 
 // CompleteDuePremiumGiveaways завершает активные розыгрыши Premium с истёкшим
@@ -262,16 +270,18 @@ FROM premium_giveaways WHERE state='active' AND until_date <= $1 ORDER BY until_
                 return 0, err
         }
         completed := 0
+        var failures []error
         for _, g := range pending {
                 ok, drawErr := s.completePremiumGiveaway(ctx, g, now)
                 if drawErr != nil {
+                        failures = append(failures, fmt.Errorf("premium giveaway %d: %w", g.ID, drawErr))
                         continue
                 }
                 if ok {
                         completed++
                 }
         }
-        return completed, nil
+        return completed, errors.Join(failures...)
 }
 
 func clampDrawLimit(limit int) int {
@@ -416,9 +426,14 @@ WHERE id=$1 AND state='active' AND until_date <= $2`, giveawayID, now)
 // completeStarsGiveaway — розыгрыш звёзд: победители получают звёзды
 // (транзакция giveaway_prize + messageActionPrizeStars), невостребованные
 // звёзды возвращаются организатору (refund); в канал публикуются итоги.
-func (s *StarsPurchaseStore) completeStarsGiveaway(ctx context.Context, giveawayID, buyerUserID, channelID, stars, perUserStars int64, launchMessageID, users, createdAt int, purpose domain.StarsGiveawayPurchase, now int) (bool, error) {
+// Раунд 67: untilDate — дата окончания из колонки stars_giveaways (fallback —
+// purpose.UntilDate для кампаний, у которых она была в purpose_json).
+func (s *StarsPurchaseStore) completeStarsGiveaway(ctx context.Context, giveawayID, buyerUserID, channelID, stars, perUserStars int64, launchMessageID, users, createdAt, untilDate int, purpose domain.StarsGiveawayPurchase, now int) (bool, error) {
         if s.channels == nil || s.messages == nil {
                 return false, domain.ErrStarsPurchaseFormInvalid
+        }
+        if untilDate <= 0 {
+                untilDate = purpose.UntilDate
         }
         claimed, err := s.claimStarsGiveaway(ctx, giveawayID, now)
         if err != nil || !claimed {
@@ -516,7 +531,7 @@ ON CONFLICT (user_id) DO UPDATE SET balance=stars_balances.balance+EXCLUDED.bala
         // при winners_are_visible) + сервисное messageActionGiveawayResults.
         if err := s.sendGiveawayResultsMessage(ctx, buyerUserID, channelID, launchMessageID,
                 purpose.WinnersAreVisible, winners, len(winners), users-len(winners),
-                0, stars, purpose.UntilDate, purpose.OnlyNewSubscribers,
+                0, stars, untilDate, purpose.OnlyNewSubscribers,
                 len(purpose.AdditionalPeers), purpose.PrizeDescription, now); err != nil {
                 return true, err
         }
@@ -542,34 +557,39 @@ func (s *StarsPurchaseStore) sendGiveawayLaunchMessage(ctx context.Context, user
         return err
 }
 
-// sendGiveawayResultsMessage — итоговое сообщение розыгрыша:
-// messageMediaGiveawayResults (ответ на карточку запуска, winners — только
-// при winners_are_visible) + компактное сервисное messageActionGiveawayResults
-// (счётчики — как в дампах раунда 62).
+// sendGiveawayResultsMessage — итоговое сообщение розыгрыша, ровно ОДНО
+// публикация (раунд 67, требования дампов официального сервера):
+//   - победители видимы → сообщение с media=messageMediaGiveawayResults
+//     (ответ на карточку запуска, winners — идентификаторы победителей,
+//     until_date — дата окончания кампании);
+//   - победители скрыты → сервисное messageActionGiveawayResults только с
+//     числом победителей и нераспределённых призов.
+// Раньше отправлялись оба сообщения сразу: при скрытых победителях клиент
+// получал карточку с media (а сервисное сообщение терялось), при видимых —
+// дубль.
 func (s *StarsPurchaseStore) sendGiveawayResultsMessage(ctx context.Context, userID, channelID int64, launchMsgID int, visible bool, winners []winnerCandidate, winnersCount, unclaimedCount int, months int, stars int64, untilDate int, onlyNew bool, additionalCount int, prizeDescription string, date int) error {
         if s.channels == nil || channelID <= 0 {
                 return domain.ErrStarsPurchaseFormInvalid
         }
-        winnerIDs := make([]int64, 0, len(winners))
-        for _, w := range winners {
-                winnerIDs = append(winnerIDs, w.UserID)
-        }
-        results := domain.MessageGiveawayResults{
-                ChannelID: channelID, LaunchMsgID: launchMsgID,
-                WinnersCount: winnersCount, UnclaimedCount: unclaimedCount,
-                UntilDate: untilDate, OnlyNewSubscribers: onlyNew,
-                AdditionalPeersCount: additionalCount, Months: months, Stars: stars,
-                PrizeDescription: prizeDescription,
-        }
         if visible {
-                results.Winners = winnerIDs
-        }
-        if _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
-                UserID: userID, ChannelID: channelID,
-                RandomID: giveawayResultsRandomID(int64(launchMsgID)), Date: date,
-                ReplyTo: &domain.MessageReply{MessageID: launchMsgID, Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}},
-                Media: &domain.MessageMedia{Kind: domain.MessageMediaKindGiveawayResults, GiveawayResults: &results},
-        }, channelSendTxHooks{}); err != nil {
+                winnerIDs := make([]int64, 0, len(winners))
+                for _, w := range winners {
+                        winnerIDs = append(winnerIDs, w.UserID)
+                }
+                results := domain.MessageGiveawayResults{
+                        ChannelID: channelID, LaunchMsgID: launchMsgID,
+                        WinnersCount: winnersCount, UnclaimedCount: unclaimedCount,
+                        UntilDate: untilDate, OnlyNewSubscribers: onlyNew,
+                        AdditionalPeersCount: additionalCount, Months: months, Stars: stars,
+                        PrizeDescription: prizeDescription,
+                        Winners:          winnerIDs,
+                }
+                _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{
+                        UserID: userID, ChannelID: channelID,
+                        RandomID: giveawayResultsRandomID(int64(launchMsgID)), Date: date,
+                        ReplyTo: &domain.MessageReply{MessageID: launchMsgID, Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}},
+                        Media: &domain.MessageMedia{Kind: domain.MessageMediaKindGiveawayResults, GiveawayResults: &results},
+                }, channelSendTxHooks{})
                 return err
         }
         _, err := s.channels.sendChannelMessageWithHooks(ctx, domain.SendChannelMessageRequest{

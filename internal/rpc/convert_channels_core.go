@@ -99,7 +99,20 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
                 // 点开 monoforum 就进了那个人的个人资料而非私信管理视图。out 仍保留(管理员触发,= viewer)。
                 from = nil
         }
-        if m.Action != nil {
+        // Раунд 67: сервисные действия, перенесённые в media (Media.Kind=Service —
+        // messageActionGiveawayLaunch/messageActionGiveawayResults розыгрышей,
+        // messageActionPrizeStars, messageActionGiftCode и другие), проектируются
+        // в MessageService тем же конвертером, что и приватные сообщения
+        // (tgMessageServiceAction). Раньше такие сообщения каналов уходили как
+        // обычные tg.Message с media=messageMediaEmpty и пустым текстом: клиент
+        // показывал «пустышки» после каждого сервисного сообщения розыгрышей,
+        // а messageActionGiveawayLaunch не отображался вовсе.
+        serviceMediaAction := tgMessageServiceAction(domain.Message{Media: m.Media})
+        if m.Action != nil || serviceMediaAction != nil {
+                action := serviceMediaAction
+                if m.Action != nil {
+                        action = tgChannelMessageAction(*m.Action)
+                }
                 msg := &tg.MessageService{
                         Out:    outgoing,
                         Silent: m.Silent,
@@ -108,7 +121,7 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
                         FromID: from,
                         PeerID: peer,
                         Date:   m.Date,
-                        Action: tgChannelMessageAction(*m.Action),
+                        Action: action,
                         // Раунд 23: реакции на сервисных сообщениях каналов, как на
                         // официальных серверах (флаг reactions_are_possible).
                         ReactionsArePossible: true,
@@ -378,24 +391,24 @@ func tgChannelMessageAction(action domain.ChannelMessageAction) tg.MessageAction
                 }
                 return out
         case domain.ChannelActionGiveawayLaunch:
-        	// Официальный запуск: stars-флаг ставится только для звёздных
-        	// розыгрышей; Premium-запуск шлёт messageActionGiveawayLaunch без stars.
-        	out := &tg.MessageActionGiveawayLaunch{}
-        	if action.Stars > 0 {
-        		out.SetStars(action.Stars)
-        	}
-        	return out
+                // Официальный запуск: stars-флаг ставится только для звёздных
+                // розыгрышей; Premium-запуск шлёт messageActionGiveawayLaunch без stars.
+                out := &tg.MessageActionGiveawayLaunch{}
+                if action.Stars > 0 {
+                        out.SetStars(action.Stars)
+                }
+                return out
         case domain.ChannelActionGiveawayResults:
-        	// Winners скрыты: сообщение несёт только количество победителей и
-        	// нераспределённых призов (messageActionGiveawayResults).
-        	out := &tg.MessageActionGiveawayResults{
-        		WinnersCount:   action.GiveawayWinnersCount,
-        		UnclaimedCount: action.GiveawayUnclaimedCount,
-        	}
-        	if action.GiveawayStars {
-        		out.SetStars(true)
-        	}
-        	return out
+                // Winners скрыты: сообщение несёт только количество победителей и
+                // нераспределённых призов (messageActionGiveawayResults).
+                out := &tg.MessageActionGiveawayResults{
+                        WinnersCount:   action.GiveawayWinnersCount,
+                        UnclaimedCount: action.GiveawayUnclaimedCount,
+                }
+                if action.GiveawayStars {
+                        out.SetStars(true)
+                }
+                return out
         default:
                 return nil
         }

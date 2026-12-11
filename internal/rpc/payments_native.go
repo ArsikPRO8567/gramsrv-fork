@@ -16,6 +16,7 @@ import (
         "errors"
         "net"
         "net/url"
+        "os"
         "strconv"
         "strings"
         "sync"
@@ -241,16 +242,23 @@ var lanIPCache struct {
         fetched time.Time
 }
 
-// outboundLANIPv4 — первый не-loopback IPv4-адрес хоста (предпочтение
-// приватным диапазонам RFC1918: 10/8, 172.16/12, 192.168/16). Пустая строка,
-// если адресов нет.
+// outboundLANIPv4 — IPv4-адрес хоста, доступный клиентам локальной сети
+// (предпочтение приватным диапазонам RFC1918: 10/8, 172.16/12, 192.168/16).
+// Раунд 67: в первую очередь берётся адрес интерфейса с маршрутом по
+// умолчанию (/proc/net/route) — перечисление интерфейсов могло вернуть
+// docker0/br-* (172.17+/16) или VPN-туннель раньше реального LAN-адаптера,
+// и телефон получал недостижимый tokenize_url. Диапазон 198.18/15
+// (benchmarking, fake-IP туннели) исключён и из приватных, и из запасных.
+// Пустая строка, если адресов нет.
 func outboundLANIPv4() string {
         lanIPCache.mu.Lock()
         defer lanIPCache.mu.Unlock()
         if lanIPCache.ip != "" && time.Since(lanIPCache.fetched) < 30*time.Second {
                 return lanIPCache.ip
         }
+        defaultIface := defaultRouteInterfaceName()
         ip := ""
+        defaultIP := ""
         fallback := ""
         if interfaces, err := net.Interfaces(); err == nil {
                 for _, iface := range interfaces {
@@ -267,16 +275,22 @@ func outboundLANIPv4() string {
                                         continue
                                 }
                                 v4 := ipNet.IP.To4()
-                                if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() {
+                                if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() || isBenchmarkIPv4(v4) {
                                         continue
                                 }
-                                if isPrivateIPv4(v4) && ip == "" {
+                                switch {
+                                case isPrivateIPv4(v4) && iface.Name == defaultIface && defaultIP == "":
+                                        defaultIP = v4.String()
+                                case isPrivateIPv4(v4) && ip == "":
                                         ip = v4.String()
-                                } else if fallback == "" {
+                                case fallback == "":
                                         fallback = v4.String()
                                 }
                         }
                 }
+        }
+        if defaultIP != "" {
+                ip = defaultIP
         }
         if ip == "" {
                 ip = fallback
@@ -284,6 +298,33 @@ func outboundLANIPv4() string {
         lanIPCache.ip = ip
         lanIPCache.fetched = time.Now()
         return ip
+}
+
+// defaultRouteInterfaceName — имя интерфейса с маршрутом по умолчанию
+// (Linux /proc/net/route); "" — не найдено или не Linux.
+func defaultRouteInterfaceName() string {
+        data, err := os.ReadFile("/proc/net/route")
+        if err != nil {
+                return ""
+        }
+        for _, line := range strings.Split(string(data), "\n")[1:] {
+                fields := strings.Fields(line)
+                // Destination (поле 1) == 00000000 — маршрут по умолчанию.
+                if len(fields) >= 8 && fields[1] == "00000000" {
+                        return fields[0]
+                }
+        }
+        return ""
+}
+
+// isBenchmarkIPv4 — 198.18.0.0/15 (RFC2544): диапазон benchmarking-адресов,
+// который используется fake-IP VPN-туннелями и физически недоступен клиентам.
+func isBenchmarkIPv4(ip net.IP) bool {
+        octets := ip.To4()
+        if octets == nil {
+                return false
+        }
+        return octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
 }
 
 func isPrivateIPv4(ip net.IP) bool {

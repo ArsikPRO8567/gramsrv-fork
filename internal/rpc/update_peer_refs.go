@@ -316,6 +316,16 @@ func collectChannelMessagePeerRefs(msg domain.ChannelMessage, currentChannelID i
 	if msg.Media != nil && msg.Media.Contact != nil && msg.Media.Contact.UserID != 0 {
 		userIDs[msg.Media.Contact.UserID] = struct{}{}
 	}
+	// Раунд 67: победители розыгрыша (messageMediaGiveawayResults.winners) —
+	// идентификаторы пользователей; без их attachment к updates/difference
+	// клиент не может отрисовать список победителей итогового сообщения.
+	if msg.Media != nil && msg.Media.GiveawayResults != nil {
+		for _, id := range msg.Media.GiveawayResults.Winners {
+			if id != 0 {
+				userIDs[id] = struct{}{}
+			}
+		}
+	}
 	collectPollMediaUserRefs(msg.Media, userIDs)
 	collectTodoMediaUserRefs(msg.Media, userIDs)
 	if msg.Action != nil {

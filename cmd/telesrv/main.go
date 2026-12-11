@@ -1533,7 +1533,7 @@ func run(logger *zap.Logger) error {
                 cfg.VerificationNotifyInterval, cfg.VerificationNotifyBatch).Run(ctx)
         // Раунд 56: воркер розыгрышей (звёзды + Premium) — победители, гифткоды,
         // сервисные сообщения и итоги в канале после until_date.
-        go giveawaysapp.NewWorker(starsPurchaseStore, logger.Named("giveaways"), time.Minute, 20).Run(ctx)
+        go giveawaysapp.NewWorker(starsPurchaseStore, logger.Named("giveaways"), 10*time.Second, 20).Run(ctx)
         go broadcastapp.NewWorker(broadcastService, broadcastapp.WorkerConfig{
                 Interval:         cfg.BroadcastWorkerInterval,
                 Lease:            cfg.BroadcastWorkerLease,

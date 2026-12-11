@@ -722,6 +722,17 @@ func Load() (Config, error) {
                         return Config{}, fmt.Errorf("TELESRV_PAYMENTS_BASE_URL: %w", err)
                 }
         }
+        // Раунд 67: токенизация карт живёт на публичном Web-слушателе
+        // (TELESRV_PUBLIC_LINK_WEB_ADDR). Локальная схема оплаты
+        // (TELESRV_PAYMENTS_BASE_URL=0.0.0.0:3030, .env.example) требует, чтобы
+        // слушатель реально существовал на этом порту — иначе телефон получает
+        // недостижимый tokenize_url и «оплата не проходит». Если отдельный
+        // Web-адрес не настроен, поднимаем публичный Web на wildcard-порту
+        // локального платёжного корня.
+        publicLinkWebAddr := strings.TrimSpace(envAllowEmptyOr("TELESRV_PUBLIC_LINK_WEB_ADDR", ""))
+        if publicLinkWebAddr == "" {
+                publicLinkWebAddr = localPaymentsWebListen(paymentsBaseURL, paymentTokenizeURL)
+        }
         publicAppName, err := links.ValidateAppName(envOr("TELESRV_PUBLIC_APP_NAME", brandConfig.ProductName))
         if err != nil {
                 return Config{}, fmt.Errorf("TELESRV_PUBLIC_APP_NAME: %w", err)
@@ -803,7 +814,7 @@ func Load() (Config, error) {
                 PaymentTokenizeURL:                   paymentTokenizeURL,
                 PaymentsBaseURL:                      paymentsBaseURL,
                 PublicAppName:                        publicAppName,
-                PublicLinkWebAddr:                    envAllowEmptyOr("TELESRV_PUBLIC_LINK_WEB_ADDR", ""),
+                PublicLinkWebAddr:                    publicLinkWebAddr,
                 TelegramLoginEnabled:                 envBoolOr("TELESRV_TELEGRAM_LOGIN_ENABLE", false),
                 TelegramLoginIssuer:                  strings.TrimSuffix(envOr("TELESRV_TELEGRAM_LOGIN_ISSUER", publicBaseURL), "/"),
                 TelegramLoginAllowHTTP:               envBoolOr("TELESRV_TELEGRAM_LOGIN_ALLOW_HTTP", false),
@@ -1915,4 +1926,32 @@ func (e envSource) envDurationOr(key string, def time.Duration) time.Duration {
                 }
         }
         return def
+}
+
+// localPaymentsWebListen — адрес публичного Web-слушателя для локального
+// платёжного корня (раунд 67). Wildcard/loopback-хост с портом
+// ("https://0.0.0.0:3030" — нормализованная форма "0.0.0.0:3030") превращается
+// в "0.0.0.0:3030": на этом адресе поднимается публичный Web с маршрутом
+// токенизации карт (/x.smart-glocal.com/cds/v1/tokenize/card). Реальные
+// домены и значения без порта игнорируются — у такого развертывания
+// слушатель конфигурируется явно через TELESRV_PUBLIC_LINK_WEB_ADDR.
+func localPaymentsWebListen(roots ...string) string {
+        for _, root := range roots {
+                trimmed := strings.TrimSpace(root)
+                if trimmed == "" {
+                        continue
+                }
+                if !strings.Contains(trimmed, "://") {
+                        trimmed = "https://" + trimmed
+                }
+                parsed, err := url.Parse(trimmed)
+                if err != nil || parsed.Port() == "" {
+                        continue
+                }
+                switch strings.ToLower(parsed.Hostname()) {
+                case "0.0.0.0", "::", "::1", "localhost", "127.0.0.1":
+                        return "0.0.0.0:" + parsed.Port()
+                }
+        }
+        return ""
 }

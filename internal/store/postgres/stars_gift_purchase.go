@@ -240,6 +240,9 @@ func (s *StarsPurchaseStore) purchaseStarsGiveaway(ctx context.Context, req doma
         giveaway := *req.Giveaway
         transactionID := fmt.Sprintf("stars-giveaway:%d:%d", req.BuyerUserID, req.FormID)
         result := domain.StarsPurchaseResult{TransactionID: transactionID}
+        // Раунд 67: официальный порядок публикаций — сначала
+        // messageActionGiveawayLaunch (stars = общая сумма), затем карточка.
+        _ = s.sendGiveawayLaunchMessage(ctx, req.BuyerUserID, giveaway.BoostPeer.ID, req.Stars, req.Date)
         sendReq := domain.SendChannelMessageRequest{
                 UserID: req.BuyerUserID, ChannelID: giveaway.BoostPeer.ID,
                 RandomID: giveaway.RandomID, Date: req.Date,
@@ -304,9 +307,6 @@ VALUES($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7,$8,0,$9,$10)`,
                 return domain.StarsPurchaseResult{}, domain.ErrStarsPurchaseFormInvalid
         }
         result.ChannelSend = sent
-        // Раунд 62: сервисное сообщение messageActionGiveawayLaunch о старте
-        // звёздного розыгрыша (stars = общая сумма) — только в главном канале.
-        _ = s.sendGiveawayLaunchMessage(ctx, req.BuyerUserID, giveaway.BoostPeer.ID, req.Stars, req.Date)
         return result, nil
 }
 
@@ -619,9 +619,9 @@ func (s *StarsPurchaseStore) GetStarsGiveawayInfo(ctx context.Context, viewerUse
         // читаются первыми; прежние таблицы stars_giveaways/premium_giveaways —
         // fallback для кампаний старого движка.
         if info, found, err := s.getChannelGiveawayInfo(ctx, viewerUserID, channelID, messageID, date); err != nil {
-        	return domain.StarsGiveawayInfo{}, err
+                return domain.StarsGiveawayInfo{}, err
         } else if found {
-        	return info, nil
+                return info, nil
         }
         var purposeJSON []byte
         var state string
@@ -639,7 +639,14 @@ FROM stars_giveaways WHERE channel_id=$1 AND launch_message_id=$2`, channelID, m
                 return domain.StarsGiveawayInfo{}, fmt.Errorf("load stars giveaway info: %w", err)
         }
         var purpose domain.StarsGiveawayPurchase
-        if err := json.Unmarshal(purposeJSON, &purpose); err != nil || purpose.BoostPeer.ID != channelID {
+        if err := json.Unmarshal(purposeJSON, &purpose); err != nil {
+                return domain.StarsGiveawayInfo{}, domain.ErrStarsPurchaseFormInvalid
+        }
+        // Раунд 67: предоплаченные кампании старых версий не сохраняли
+        // boost_peer в purpose_json — пустое значение не повод отбрасывать
+        // кампанию (клиент получал 406 STARS_FORM_AMOUNT_MISMATCH). Отбраковка
+        // только когда boost_peer записан и относится к другому каналу.
+        if purpose.BoostPeer.ID != 0 && purpose.BoostPeer.ID != channelID {
                 return domain.StarsGiveawayInfo{}, domain.ErrStarsPurchaseFormInvalid
         }
         info := domain.StarsGiveawayInfo{StartDate: startDate}
@@ -703,7 +710,7 @@ FROM users u WHERE u.id=$1`, viewerUserID).Scan(&country); err != nil {
 // вызывающий продолжает поиск в прежних таблицах.
 func (s *StarsPurchaseStore) getChannelGiveawayInfo(ctx context.Context, viewerUserID, channelID int64, messageID, date int) (domain.StarsGiveawayInfo, bool, error) {
         if s == nil || s.db == nil || viewerUserID <= 0 || channelID <= 0 || messageID <= 0 || date <= 0 {
-        	return domain.StarsGiveawayInfo{}, false, nil
+                return domain.StarsGiveawayInfo{}, false, nil
         }
         var kind, state string
         var startDate, untilDate int
@@ -712,20 +719,20 @@ func (s *StarsPurchaseStore) getChannelGiveawayInfo(ctx context.Context, viewerU
         err := s.db.QueryRow(ctx, `
 SELECT kind,state,created_at,until_date,only_new_subscribers,countries_iso2,additional_peers
 FROM channel_giveaways WHERE channel_id=$1 AND launch_message_id=$2`, channelID, messageID).
-        	Scan(&kind, &state, &startDate, &untilDate, &onlyNewSubscribers, &countriesJSON, &additionalJSON)
+                Scan(&kind, &state, &startDate, &untilDate, &onlyNewSubscribers, &countriesJSON, &additionalJSON)
         if errors.Is(err, pgx.ErrNoRows) {
-        	return domain.StarsGiveawayInfo{}, false, nil
+                return domain.StarsGiveawayInfo{}, false, nil
         }
         if err != nil {
-        	return domain.StarsGiveawayInfo{}, false, fmt.Errorf("load channel giveaway info: %w", err)
+                return domain.StarsGiveawayInfo{}, false, fmt.Errorf("load channel giveaway info: %w", err)
         }
         info := domain.StarsGiveawayInfo{StartDate: startDate}
         if state == string(domain.ChannelGiveawayCancelled) {
-        	return info, true, nil
+                return info, true, nil
         }
         if state != string(domain.ChannelGiveawayActive) || date >= untilDate {
-        	info.PreparingResults = true
-        	return info, true, nil
+                info.PreparingResults = true
+                return info, true, nil
         }
         var countries []string
         var additional []domain.Peer
@@ -733,55 +740,55 @@ FROM channel_giveaways WHERE channel_id=$1 AND launch_message_id=$2`, channelID,
         _ = json.Unmarshal(additionalJSON, &additional)
         channels := []int64{channelID}
         for _, peer := range additional {
-        	if peer.Type == domain.PeerTypeChannel && peer.ID > 0 {
-        		channels = append(channels, peer.ID)
-        	}
+                if peer.Type == domain.PeerTypeChannel && peer.ID > 0 {
+                        channels = append(channels, peer.ID)
+                }
         }
         for _, requiredChannelID := range channels {
-        	var role, status string
-        	var joinedAt int
-        	err := s.db.QueryRow(ctx, `
+                var role, status string
+                var joinedAt int
+                err := s.db.QueryRow(ctx, `
 SELECT role,status,joined_at FROM channel_members WHERE channel_id=$1 AND user_id=$2`, requiredChannelID, viewerUserID).
-			Scan(&role, &status, &joinedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return info, true, nil
-		}
-		if err != nil {
-			return domain.StarsGiveawayInfo{}, true, fmt.Errorf("load giveaway participant membership: %w", err)
-		}
-		if status != string(domain.ChannelMemberActive) {
-			return info, true, nil
-		}
-		if role == string(domain.ChannelRoleCreator) || role == string(domain.ChannelRoleAdmin) {
-			info.AdminDisallowedChatID = requiredChannelID
-			return info, true, nil
-		}
-		if onlyNewSubscribers && joinedAt > 0 && joinedAt <= startDate {
-			info.JoinedTooEarlyDate = joinedAt
-			return info, true, nil
-		}
-	}
-	if len(countries) > 0 {
-		var country string
-		if err := s.db.QueryRow(ctx, `
+                        Scan(&role, &status, &joinedAt)
+                if errors.Is(err, pgx.ErrNoRows) {
+                        return info, true, nil
+                }
+                if err != nil {
+                        return domain.StarsGiveawayInfo{}, true, fmt.Errorf("load giveaway participant membership: %w", err)
+                }
+                if status != string(domain.ChannelMemberActive) {
+                        return info, true, nil
+                }
+                if role == string(domain.ChannelRoleCreator) || role == string(domain.ChannelRoleAdmin) {
+                        info.AdminDisallowedChatID = requiredChannelID
+                        return info, true, nil
+                }
+                if onlyNewSubscribers && joinedAt > 0 && joinedAt <= startDate {
+                        info.JoinedTooEarlyDate = joinedAt
+                        return info, true, nil
+                }
+        }
+        if len(countries) > 0 {
+                var country string
+                if err := s.db.QueryRow(ctx, `
 SELECT COALESCE((SELECT cc.iso2 FROM country_codes cc WHERE cc.country_code=u.country_code ORDER BY cc.id LIMIT 1),'')
 FROM users u WHERE u.id=$1`, viewerUserID).Scan(&country); err != nil {
-			return domain.StarsGiveawayInfo{}, true, fmt.Errorf("load giveaway participant country: %w", err)
-		}
-		allowed := false
-		for _, candidate := range countries {
-			if candidate == country {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			info.DisallowedCountry = country
-			return info, true, nil
-		}
-	}
-	info.Participating = true
-	return info, true, nil
+                        return domain.StarsGiveawayInfo{}, true, fmt.Errorf("load giveaway participant country: %w", err)
+                }
+                allowed := false
+                for _, candidate := range countries {
+                        if candidate == country {
+                                allowed = true
+                                break
+                        }
+                }
+                if !allowed {
+                        info.DisallowedCountry = country
+                        return info, true, nil
+                }
+        }
+        info.Participating = true
+        return info, true, nil
 }
 
 var _ store.StarsPurchaseStore = (*StarsPurchaseStore)(nil)
