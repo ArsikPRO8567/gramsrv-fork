@@ -1,7 +1,8 @@
 import { ChevronLeft, ChevronRight, Megaphone, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
-import { Alert, Badge, EmptyRow, Metric, PageFrame, QueryPanel } from "../components/ui";
+import { ActionButton } from "../components/ActionButton";
+import { Alert, Badge, EmptyRow, Metric, PageFrame, QueryPanel, SectionHead } from "../components/ui";
 import { useI18n } from "../i18n";
 import { formatDate } from "../lib/format";
 import type { BroadcastListResponse, BroadcastRow } from "../types";
@@ -11,6 +12,105 @@ function status(row: BroadcastRow): "enumerating" | "delivering" | "completed" {
   if (!row.EnumerationDone) return "enumerating";
   if (BigInt(row.SentCount) + BigInt(row.FailedCount) < BigInt(row.MaterializedCount)) return "delivering";
   return "completed";
+}
+
+// Раунд 66: кастомное уведомление (suggestions, help.getPromoData) —
+// баннер вверху чатов, который видят все пользователи. Публикация генерирует
+// новый идентификатор подсказки, поэтому уведомление появляется у всех
+// заново; закрытия (крестик) хранятся на сервере per-user.
+function CustomSuggestionCard({ onChanged }: { onChanged: () => void }) {
+  const { t } = useI18n();
+  const [enabled, setEnabled] = useState(false);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [url, setUrl] = useState("");
+  const [suggestion, setSuggestion] = useState("");
+  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  async function load() {
+    setError("");
+    try {
+      const current = await api.customSuggestion();
+      setEnabled(current.Enabled);
+      setTitle(current.Title);
+      setDescription(current.Description);
+      setUrl(current.URL);
+      setSuggestion(current.Suggestion);
+      setUpdatedAt(current.UpdatedAt);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  useEffect(() => { void load(); }, []);
+
+  const valid = !enabled || title.trim().length > 0;
+
+  return (
+    <div className="query-panel suggestion-card">
+      <SectionHead
+        title={t("broadcast.suggestion.title")}
+        text={t("broadcast.suggestion.hint")}
+        action={enabled ? <Badge tone="good">{t("broadcast.suggestion.on")}</Badge> : <Badge>{t("broadcast.suggestion.off")}</Badge>}
+      />
+      {error && <Alert>{error}</Alert>}
+      <label className="checkline">
+        <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+        {t("broadcast.suggestion.enabled")}
+      </label>
+      <label className="form-field">
+        <span>{t("broadcast.suggestion.fieldTitle")}</span>
+        <input
+          maxLength={256}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          placeholder={t("broadcast.suggestion.titlePlaceholder")}
+        />
+      </label>
+      <label className="form-field">
+        <span>{t("broadcast.suggestion.fieldDescription")}</span>
+        <textarea
+          rows={3}
+          maxLength={1024}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          placeholder={t("broadcast.suggestion.descriptionPlaceholder")}
+        />
+      </label>
+      <label className="form-field">
+        <span>{t("broadcast.suggestion.fieldUrl")}</span>
+        <input
+          maxLength={512}
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="https://… / tg://…"
+        />
+        <small className="bot-create-note">{t("broadcast.suggestion.urlHint")}</small>
+      </label>
+      <div className="toolbar">
+        <span className="bot-create-note">
+          {suggestion
+            ? t("broadcast.suggestion.current", { suggestion, updated: updatedAt ? formatDate(updatedAt) : "-" })
+            : t("broadcast.suggestion.none")}
+        </span>
+        <ActionButton
+          label={t("broadcast.suggestion.save")}
+          icon={<Megaphone size={15} />}
+          tone="warn"
+          disabled={!valid}
+          path="/api/actions/set-custom-suggestion"
+          payload={() => ({
+            enabled,
+            title: title.trim(),
+            description: description.trim(),
+            url: url.trim()
+          })}
+          onDone={() => { void load(); onChanged(); }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function BroadcastsPage() {
@@ -69,6 +169,7 @@ export function BroadcastsPage() {
     >
       {error && <Alert>{error}</Alert>}
       {createOpen && <CreateBroadcastModal onClose={() => setCreateOpen(false)} onCreated={() => loadPage("0", true)} />}
+      <CustomSuggestionCard onChanged={() => loadPage(cursor)} />
       <div className="metric-row">
         <Metric label={t("broadcast.currentPage")} value={String(rows.length)} />
         <Metric label={t("broadcast.active")} value={String(active)} />

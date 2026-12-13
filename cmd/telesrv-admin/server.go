@@ -73,6 +73,8 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/channels/{id}/avatar", s.requireAuthAPI(http.HandlerFunc(s.handleChannelAvatarAPI)))
 	mux.Handle("GET /api/bots", s.requireAuthAPI(http.HandlerFunc(s.handleBotsAPI)))
 	mux.Handle("GET /api/broadcasts", s.requireAuthAPI(http.HandlerFunc(s.handleBroadcastsAPI)))
+	// Раунд 66: кастомное уведомление (suggestions) — настройка во вкладке «Рассылки».
+	mux.Handle("GET /api/suggestions/custom", s.requireAuthAPI(http.HandlerFunc(s.handleCustomSuggestionAPI)))
 	mux.Handle("GET /api/bots/{id}", s.requireAuthAPI(http.HandlerFunc(s.handleBotDetailAPI)))
 	mux.Handle("GET /api/premium/plans", s.premiumManage(s.handlePremiumPlansAPI))
 	mux.Handle("GET /api/emoji", s.requireAuthAPI(http.HandlerFunc(s.handleEmojiAPI)))
@@ -143,6 +145,9 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/set-channel-avatar", s.requireAuthAPI(http.HandlerFunc(s.handleSetChannelAvatarAPI)))
 	mux.Handle("POST /api/actions/create-bot", s.requireAuthAPI(http.HandlerFunc(s.handleCreateBotAPI)))
 	mux.Handle("POST /api/actions/create-broadcast", s.requireAuthAPI(http.HandlerFunc(s.handleCreateBroadcastAPI)))
+	// Раунд 66: публикация кастомного уведомления всем пользователям —
+	// баннер вверху чатов (help.getPromoData custom_pending_suggestion).
+	mux.Handle("POST /api/actions/set-custom-suggestion", s.requireAuthAPI(http.HandlerFunc(s.handleSetCustomSuggestionAPI)))
 	mux.Handle("POST /api/actions/set-sticker-set-archived", s.requireAuthAPI(http.HandlerFunc(s.handleSetStickerSetArchivedAPI)))
 	mux.Handle("POST /api/actions/set-sticker-set-sort-order", s.requireAuthAPI(http.HandlerFunc(s.handleSetStickerSetSortOrderAPI)))
 	mux.Handle("POST /api/actions/rename-sticker-set", s.requireAuthAPI(http.HandlerFunc(s.handleRenameStickerSetAPI)))
@@ -967,6 +972,71 @@ func (s *server) handleBroadcastsAPI(w http.ResponseWriter, r *http.Request) {
 		"has_more":       hasMore,
 		"next_before_id": nextBeforeID,
 	})
+}
+
+// handleCustomSuggestionAPI — раунд 66: чтение кастомного уведомления
+// (suggestions, миграция 0218) для карточки во вкладке «Рассылки». Текст
+// возвращается и для выключенного уведомления — оператор редактирует и
+// пере-публикует. Уведомления ещё не было — включённые пустые поля.
+func (s *server) handleCustomSuggestionAPI(w http.ResponseWriter, r *http.Request) {
+	if s.read == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "read store is not configured")
+		return
+	}
+	row, found, err := s.read.CustomSuggestion(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	response := map[string]any{
+		"Enabled":     false,
+		"Suggestion":  "",
+		"Title":       "",
+		"Description": "",
+		"URL":         "",
+		"UpdatedAt":   nil,
+	}
+	if found && row != nil {
+		response["Enabled"] = row.Enabled
+		response["Suggestion"] = row.Suggestion
+		response["Title"] = row.Title
+		response["Description"] = row.Description
+		response["URL"] = row.URL
+		if !row.UpdatedAt.IsZero() {
+			response["UpdatedAt"] = row.UpdatedAt
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+type setCustomSuggestionAPIRequest struct {
+	CommandID   string `json:"command_id"`
+	Reason      string `json:"reason"`
+	Confirm     bool   `json:"confirm"`
+	Enabled     bool   `json:"enabled"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	URL         string `json:"url"`
+}
+
+// handleSetCustomSuggestionAPI — раунд 66: публикация/обновление кастомного
+// уведомления через админ-API /v1/suggestions/custom. Каждая публикация
+// генерирует новый идентификатор подсказки — баннер вверху чатов появляется
+// у всех пользователей заново (помечается и в details ответа).
+func (s *server) handleSetCustomSuggestionAPI(w http.ResponseWriter, r *http.Request) {
+	var body setCustomSuggestionAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.SetCustomSuggestionRequest{
+		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-custom-suggestion"),
+		Enabled:     body.Enabled,
+		Title:       body.Title,
+		Description: body.Description,
+		URL:         body.URL,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/suggestions/custom", req)
+	writeCommandResultAPI(w, result, err)
 }
 
 func (s *server) handleBotDetailAPI(w http.ResponseWriter, r *http.Request) {

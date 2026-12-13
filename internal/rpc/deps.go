@@ -1131,6 +1131,13 @@ type Deps struct {
 	// миграции 0216/0217): участие, задания и счётчик наград.
 	// Может быть nil: методы отвечают NOT_ELIGIBLE/NOT_JOINED.
 	SMSJobs store.SMSJobsStore
+	// PromoSuggestions — раунд 66: suggestions (уведомления вверху чатов,
+	// help.getPromoData, миграция 0218): кастомное уведомление из админки,
+	// подсказка PREMIUM_SMSJOBS для участников peer-to-peer login program
+	// и персистентные закрытия (help.dismissSuggestion). Может быть nil:
+	// getPromoData отвечает promoDataEmpty, dismissal — идемпотентный
+	// BoolTrue без хранения.
+	PromoSuggestions PromoSuggestionService
 	// GiftCodes — гифткоды Premium (проверка/активация). Может быть nil.
 	GiftCodes store.GiftCodesStore
 	// Codes — раунд 65: чтение выданного кода подтверждения для механики
@@ -1140,6 +1147,16 @@ type Deps struct {
 	Gifts   GiftsService
 	Passkey PasskeyService
 	Themes  ThemeService
+}
+
+// PromoSuggestionService — подсказки-уведомления вверху чатов
+// (help.getPromoData / help.dismissSuggestion, раунд 66).
+type PromoSuggestionService interface {
+	// Suggestions собирает снимок подсказок пользователя (pending_suggestions
+	// без закрытых, dismissed_suggestions, кастомное уведомление из админки).
+	Suggestions(ctx context.Context, userID int64, now int) (domain.PromoSuggestions, error)
+	// Dismiss персистит закрытие подсказки (help.dismissSuggestion).
+	Dismiss(ctx context.Context, userID int64, suggestion string) error
 }
 
 // ThemeService 抽象自定义云主题(app/themes):创建/更新/查询主题 + 维护每用户已安装列表。

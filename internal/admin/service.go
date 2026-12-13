@@ -576,7 +576,10 @@ type Dependencies struct {
 	// «неизвестного пользователя». Опционально; nil = отправителем может быть
 	// только 777000.
 	ServiceAccounts ServiceAccountReader
-	Now             func() time.Time
+	// Раунд 66: кастомное уведомление (suggestions) и снятие закрытий
+	// подсказок. Опционально.
+	CustomSuggestions CustomSuggestionStore
+	Now               func() time.Time
 }
 
 type Service struct {
@@ -615,7 +618,11 @@ type Service struct {
 	giftMessages           GiftMessageSender
 	channelGifts           ChannelGiftNotifier
 	serviceAccounts        ServiceAccountReader
-	now                    func() time.Time
+	// Раунд 66: кастомное уведомление (suggestions, help.getPromoData,
+	// миграция 0218) и снятие закрытий подсказок. Опционально: без депа
+	// команда SetCustomSuggestion отвечает ошибкой конфигурации.
+	customSuggestions CustomSuggestionStore
+	now               func() time.Time
 }
 
 func NewService(deps Dependencies) *Service {
@@ -728,6 +735,9 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	}
 	if deps.ServiceAccounts != nil {
 		s.serviceAccounts = deps.ServiceAccounts
+	}
+	if deps.CustomSuggestions != nil {
+		s.customSuggestions = deps.CustomSuggestions
 	}
 	if deps.Now != nil {
 		s.now = deps.Now
@@ -2648,7 +2658,21 @@ func (s *Service) SetSMSJobsAvailable(ctx context.Context, req SetSMSJobsAvailab
 		if err != nil {
 			return CommandResult{}, err
 		}
+		// Раунд 66: выдача доступа к peer-to-peer login program заново
+		// показывает подсказку PREMIUM_SMSJOBS (уведомление вверху чатов
+		// с меню подключения Premium за смс) — прежнее закрытие снимается.
+		// Снятие отключает «выдал доступ, а приглашения нет» для тех, кто
+		// закрыл баннер ранее (или был подключён и отключён оператором).
+		notifyError := ""
+		if req.SMSJobs && s.customSuggestions != nil {
+			if err := s.customSuggestions.ClearSuggestionDismissal(ctx, req.UserID, domain.SuggestionPremiumSMSJobs); err != nil {
+				notifyError = err.Error()
+			}
+		}
 		details := map[string]any{"previous_smsjobs_available": previous, "new_smsjobs_available": req.SMSJobs}
+		if notifyError != "" {
+			details["suggestion_dismissal_reset_error"] = notifyError
+		}
 		if req.DryRun {
 			details["would_change"] = previous != req.SMSJobs
 			return CommandResult{Message: "dry-run completed", Details: details}, nil

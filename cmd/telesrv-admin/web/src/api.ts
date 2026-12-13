@@ -8,6 +8,7 @@ import type {
   BotDetail,
   BotListResponse,
   BroadcastListResponse,
+  CustomSuggestionSetting,
   ServiceAccountRow,
         GifCatalogListResponse,
   PaymentCardsResponse,
@@ -189,6 +190,9 @@ export const api = {
   bots: (params: URLSearchParams) => request<BotListResponse>(`/api/bots?${params.toString()}`),
   bot: (id: number) => request<BotDetail>(`/api/bots/${id}`),
   broadcasts: (params: URLSearchParams) => request<BroadcastListResponse>(`/api/broadcasts?${params.toString()}`),
+  // Раунд 66: кастомное уведомление (suggestions) — чтение текущего текста
+  // (включая выключенное) для карточки во вкладке «Рассылки».
+  customSuggestion: () => request<CustomSuggestionSetting>("/api/suggestions/custom"),
   premiumPlans: () => request<PremiumPlansResponse>("/api/premium/plans"),
   serviceAccounts: () => request<{ rows: ServiceAccountRow[] }>("/api/service-accounts"),
   paymentCards: () => request<PaymentCardsResponse>("/api/payments/cards"),

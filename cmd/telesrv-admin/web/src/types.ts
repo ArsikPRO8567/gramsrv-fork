@@ -1080,6 +1080,17 @@ export type BroadcastListResponse = {
   next_before_id: string;
 };
 
+// Раунд 66: кастомное уведомление (suggestions, help.getPromoData) —
+// баннер вверху чатов для всех пользователей; настройка во вкладке «Рассылки».
+export type CustomSuggestionSetting = {
+  Enabled: boolean;
+  Suggestion: string;
+  Title: string;
+  Description: string;
+  URL: string;
+  UpdatedAt: string | null;
+};
+
 export type GifCatalogRow = {
   ID: string;
   Title: string;

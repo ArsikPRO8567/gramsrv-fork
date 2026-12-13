@@ -57,6 +57,9 @@ type Service interface {
 	// SetSMSJobsAvailable — раунд 65: флаг участия в peer-to-peer login
 	// program (миграция 0216, users.smsjobs_available).
 	SetSMSJobsAvailable(ctx context.Context, req admin.SetSMSJobsAvailableRequest) (admin.CommandResult, error)
+	// SetCustomSuggestion — раунд 66: кастомное уведомление всем
+	// пользователям (suggestions, миграция 0218, вкладка «Рассылки»).
+	SetCustomSuggestion(ctx context.Context, req admin.SetCustomSuggestionRequest) (admin.CommandResult, error)
 	SetUsername(ctx context.Context, req admin.SetUsernameRequest) (admin.CommandResult, error)
 	SetProfile(ctx context.Context, req admin.SetProfileRequest) (admin.CommandResult, error)
 	SetPhone(ctx context.Context, req admin.SetPhoneRequest) (admin.CommandResult, error)
@@ -239,6 +242,9 @@ func (s *Server) routes() http.Handler {
 	// Раунд 65: флаг участия в peer-to-peer login program (миграция 0216)
 	// — кнопка в админке (настройки аккаунта/бота).
 	mux.HandleFunc("POST /v1/accounts/set-smsjobs", s.authenticated(s.handleSetSMSJobsAvailable))
+	// Раунд 66: кастомное уведомление всем пользователям (suggestions,
+	// help.getPromoData, миграция 0218) — настройка во вкладке «Рассылки».
+	mux.HandleFunc("POST /v1/suggestions/custom", s.authenticated(s.handleSetCustomSuggestion))
 	mux.HandleFunc("POST /v1/accounts/set-username", s.authenticated(s.handleSetUsername))
 	mux.HandleFunc("GET /v1/accounts/{id}/avatar", s.authenticated(s.handleAccountAvatar))
 	mux.HandleFunc("POST /v1/accounts/set-profile", s.authenticated(s.handleSetProfile))
@@ -614,6 +620,19 @@ func (s *Server) handleSetSMSJobsAvailable(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result, err := s.svc.SetSMSJobsAvailable(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+// handleSetCustomSuggestion — раунд 66: публикация кастомного уведомления
+// всем пользователям (suggestions, help.getPromoData, миграция 0218).
+// Каждая публикация генерирует новый идентификатор подсказки, поэтому
+// баннер вверху чатов появляется у всех заново.
+func (s *Server) handleSetCustomSuggestion(w http.ResponseWriter, r *http.Request) {
+	var req admin.SetCustomSuggestionRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := s.svc.SetCustomSuggestion(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 

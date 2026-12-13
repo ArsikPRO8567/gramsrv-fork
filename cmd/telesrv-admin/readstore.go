@@ -110,6 +110,36 @@ LIMIT $2`, beforeID, limit+1)
 	return out, hasMore, nil
 }
 
+// CustomSuggestionRow — раунд 66: активное кастомное уведомление
+// (suggestions, help.getPromoData, миграция 0218): баннер вверху чатов
+// для всех пользователей, настраивается во вкладке «Рассылки».
+type CustomSuggestionRow struct {
+	Enabled     bool
+	Suggestion  string
+	Title       string
+	Description string
+	URL         string
+	UpdatedAt   time.Time
+}
+
+// CustomSuggestion читает сохранённое кастомное уведомление (включая
+// выключенное — текст остаётся для редактирования). Строка отсутствует —
+// (nil, false, nil).
+func (s *readStore) CustomSuggestion(ctx context.Context) (*CustomSuggestionRow, bool, error) {
+	var row CustomSuggestionRow
+	err := s.pool.QueryRow(ctx, `
+SELECT enabled, suggestion, title, description, url, updated_at
+FROM promo_custom_suggestion
+WHERE id = 1`).Scan(&row.Enabled, &row.Suggestion, &row.Title, &row.Description, &row.URL, &row.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read custom suggestion: %w", err)
+	}
+	return &row, true, nil
+}
+
 var systemAccountIDs = []int64{
 	domain.OfficialSystemUserID,
 	domain.BotFatherUserID,

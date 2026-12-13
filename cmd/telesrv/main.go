@@ -50,6 +50,8 @@ import (
 	passkeyapp "telesrv/internal/app/passkey"
 	phoneapp "telesrv/internal/app/phone"
 	pollsapp "telesrv/internal/app/polls"
+	// Раунд 66: suggestions (уведомления вверху чатов, help.getPromoData).
+	promoapp "telesrv/internal/app/promo"
 	premiumapp "telesrv/internal/app/premium"
 	privacyapp "telesrv/internal/app/privacy"
 	ratingapp "telesrv/internal/app/rating"
@@ -865,6 +867,10 @@ func run(logger *zap.Logger) error {
 	// Раунд 65: peer-to-peer login program (smsjobs) — состояние участия,
 	// задания и счётчик наград (миграции 0216/0217).
 	smsJobStore := postgres.NewSMSJobStore(pool)
+	// Раунд 66: suggestions (уведомления вверху чатов, миграция 0218) —
+	// кастомное уведомление из админки, подсказка PREMIUM_SMSJOBS и закрытия.
+	promoStore := postgres.NewPromoSuggestionStore(pool)
+	promoService := promoapp.New(promoStore, smsJobStore)
 	authDeliveryReportService := authdiagnosticsapp.NewService(codeStore, authDeliveryReportStore)
 	clientTelemetryService := clienttelemetryapp.NewService(clientTelemetryStore)
 	rateLimiter := redisstore.NewRateLimiter(rdb)
@@ -1414,7 +1420,9 @@ func run(logger *zap.Logger) error {
 		GiftCodes:               giftCodesStore,
 		// Раунд 65: peer-to-peer login program (smsjobs) — участие,
 		// задания и счётчик наград; коды — для заданий при auth.sendCode.
-		SMSJobs:     smsJobStore,
+		SMSJobs: smsJobStore,
+		// Раунд 66: suggestions — уведомления вверху чатов.
+		PromoSuggestions: promoService,
 		Codes:       codeStore,
 		Gifts:       giftsService,
 		Passkey:     passkeyService,
@@ -1485,6 +1493,9 @@ func run(logger *zap.Logger) error {
 		BalanceGrants: giftsService,
 		GiftMessages:  messagesService,
 		ChannelGifts:  channelsService,
+		// Раунд 66: кастомное уведомление (suggestions) и снятие закрытия
+		// PREMIUM_SMSJOBS при выдаче доступа к программе.
+		CustomSuggestions: promoStore,
 	})
 	// The RPC edge owns the tg.* projection cache and the standard non-PTS
 	// updateUser/updateChannel refresh, so committed registry mutations are

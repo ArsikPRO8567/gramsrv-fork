@@ -819,3 +819,25 @@ textarea:focus {
 .progress-wide .progress-cell {
   min-width: 0;
 }
+
+/* Раунд 66: кастомное уведомление (suggestions, help.getPromoData) во
+   вкладке «Рассылки» — карточка настройки баннера вверху чатов. */
+.suggestion-card {
+  display: grid;
+  gap: 12px;
+}
+
+.suggestion-card .form-field,
+.suggestion-card .checkline {
+  max-width: 620px;
+}
+
+.suggestion-card .form-field textarea {
+  resize: vertical;
+}
+
+.suggestion-card .toolbar {
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}

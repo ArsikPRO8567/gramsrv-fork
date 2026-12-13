@@ -96,7 +96,7 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
                 return tdesktop.PeerProfileColors(hash), nil
         })
         registerRPC[*tg.HelpGetPromoDataRequest](d, tlprofile.SemanticMethodHelpGetPromoData, func(ctx context.Context, layerRequest *tg.HelpGetPromoDataRequest) (any, error) {
-                return tdesktop.PromoData(r.clock.Now()), nil
+                return r.onHelpGetPromoData(ctx)
         })
         registerRPC[*tg.HelpGetTermsOfServiceUpdateRequest](d, tlprofile.SemanticMethodHelpGetTermsOfServiceUpdate, func(ctx context.Context, layerRequest *tg.HelpGetTermsOfServiceUpdateRequest) (any, error) {
                 return tdesktop.TermsOfServiceUpdate(r.clock.Now()), nil
@@ -161,10 +161,62 @@ func (r *Router) onHelpGetConfig(ctx context.Context) (*tg.Config, error) {
         return config, nil
 }
 
-// onHelpDismissSuggestion 为 DrKLO 改号成功后的 suggestion 清理提供有界兼容。
-// Android 会先把 suggestion 从本地状态删除，再发送该 RPC，且 generic 500 会被
-// 连接层持续重试。当前 server 不发布 pending suggestions，故非空 dismissal
-// 无需持久化，幂等 BoolTrue 即为完整的当前边界语义。
+// onHelpGetPromoData — раунд 66: подсказки-уведомления вверху чатов
+// (https://corefork.telegram.org/api/config#suggestions). Клиенты
+// (Android DrKLO DialogsActivity, Desktop Data::PromoSuggestions) рисуют по
+// ответу баннеры над списком чатов: кастомное уведомление из админки
+// (custom_pending_suggestion, показывается всем пользователям) и базовые
+// подсказки (pending_suggestions; для peer-to-peer login program —
+// PREMIUM_SMSJOBS с меню подключения Premium за смс). Закрытые
+// пользователем подсказки не возвращаются, весь список закрытий уходит в
+// dismissed_suggestions. Неавторизованным соединениям и ботам отдаётся
+// promoDataEmpty — подсказки требуют учётной записи.
+func (r *Router) onHelpGetPromoData(ctx context.Context) (tg.HelpPromoDataClass, error) {
+        now := int(r.clock.Now().Unix())
+        empty := func() tg.HelpPromoDataClass {
+                return &tg.HelpPromoDataEmpty{Expires: now + domain.PromoDataTTL}
+        }
+        userID, authorized, err := r.currentUserID(ctx)
+        if err != nil {
+                return nil, internalErr()
+        }
+        if !authorized || userID == 0 || r.deps.PromoSuggestions == nil || r.userIsBot(ctx, userID) {
+                return empty(), nil
+        }
+        suggestions, err := r.deps.PromoSuggestions.Suggestions(ctx, userID, now)
+        if err != nil {
+                return nil, internalErr()
+        }
+        promo := &tg.HelpPromoData{
+                Expires:              suggestions.Expires,
+                PendingSuggestions:   append([]string(nil), suggestions.PendingSuggestions...),
+                DismissedSuggestions: append([]string(nil), suggestions.DismissedSuggestions...),
+        }
+        if promo.PendingSuggestions == nil {
+                promo.PendingSuggestions = []string{}
+        }
+        if promo.DismissedSuggestions == nil {
+                promo.DismissedSuggestions = []string{}
+        }
+        if custom := suggestions.Custom; custom != nil {
+                promo.SetCustomPendingSuggestion(tg.PendingSuggestion{
+                        Suggestion: custom.Suggestion,
+                        Title:      tg.TextWithEntities{Text: custom.Title, Entities: []tg.MessageEntityClass{}},
+                        Description: tg.TextWithEntities{Text: custom.Description, Entities: []tg.MessageEntityClass{}},
+                        URL:        custom.URL,
+                })
+        }
+        return promo, nil
+}
+
+// onHelpDismissSuggestion закрывает подсказку для учётной записи
+// (help.dismissSuggestion#f50dbaa1). DrKLO удаляет подсказку из локального
+// состояния до отправки RPC и продолжает ретраить generic 500 на соединении,
+// поэтому ответ — идемпотентный BoolTrue. Раунд 66: подсказки публикуются
+// (promoData выше), так что закрытие персистится и подсказка перестаёт
+// попадать в ответ этому пользователю. Канальные подсказки
+// (peer=канал/супергруппа) сервер не публикует — закрытие по строке
+// идентификатора сохраняется так же.
 func (r *Router) onHelpDismissSuggestion(ctx context.Context, req *tg.HelpDismissSuggestionRequest) (bool, error) {
         userID, found, err := r.currentUserID(ctx)
         if err != nil {
@@ -178,6 +230,12 @@ func (r *Router) onHelpDismissSuggestion(ctx context.Context, req *tg.HelpDismis
         }
         if req == nil {
                 return false, nil
+        }
+        if r.deps.PromoSuggestions != nil {
+                if err := r.deps.PromoSuggestions.Dismiss(ctx, userID, req.Suggestion); err != nil {
+                        return false, internalErr()
+                }
+                return true, nil
         }
         return androidcompat.DismissSuggestion(req.Suggestion), nil
 }
