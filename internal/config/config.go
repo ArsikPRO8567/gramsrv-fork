@@ -466,6 +466,21 @@ type Config struct {
         StarGiftResellMinTon   int64
         StarGiftResellMaxTon   int64
 
+        // Peer-to-peer login program «Premium за смс» (smsjobs, раунды 65/67):
+        // параметры счётчика задаются оператором через .env и применяются при
+        // smsjobs.join (параметры нового участника), на экране подключения
+        // (smsjobs.eligibleToJoin.monthly_sent_sms) и в статусе
+        // (smsjobs.status.recent_remains).
+        SMSJobsRequiredSMS int
+        // SMSJobsRewardMonths — месяцы премиум-подписки в награду за
+        // заполненный счётчик (гифткод от сервисного аккаунта 777000).
+        SMSJobsRewardMonths int
+        // SMSJobsDailyLimit — дневной лимит смс участника
+        // (smsjobs.status.recent_sent/recent_remains); 0 — лимит равен
+        // необходимому кол-ву смс счётчика, и recent_remains показывает
+        // остаток до цели.
+        SMSJobsDailyLimit int
+
         // RatingEnabled controls the local admin-only composite account rating.
         // Disabled keeps every local projection empty and refuses rating writes; no
         // client-facing Telegram field changes in either mode.
@@ -1001,6 +1016,11 @@ func Load() (Config, error) {
                 StarGiftResellMinTon:   envInt64Or("TELESRV_STARGIFT_RESELL_MIN_TON_NANOTON", 10_000_000),
                 StarGiftResellMaxTon:   envInt64Or("TELESRV_STARGIFT_RESELL_MAX_TON_NANOTON", 10_000_000_000_000),
 
+                // Раунд 67: параметры программы «Premium за смс» (smsjobs).
+                SMSJobsRequiredSMS:  envIntOr("TELESRV_SMSJOBS_REQUIRED_SMS", 10),
+                SMSJobsRewardMonths: envIntOr("TELESRV_SMSJOBS_REWARD_MONTHS", 3),
+                SMSJobsDailyLimit:   envIntOr("TELESRV_SMSJOBS_DAILY_LIMIT", 0),
+
                 RatingEnabled:           envBoolOr("TELESRV_RATING_ENABLED", true),
                 RatingPendingDelay:      envDurationOr("TELESRV_RATING_PENDING_DELAY", 24*time.Hour),
                 RatingRecomputeInterval: envDurationOr("TELESRV_RATING_RECOMPUTE_INTERVAL", 15*time.Minute),
@@ -1077,6 +1097,9 @@ func Load() (Config, error) {
                 return Config{}, err
         }
         if err := validateStarGiftConfig(cfg); err != nil {
+                return Config{}, err
+        }
+        if err := validateSMSJobsConfig(cfg); err != nil {
                 return Config{}, err
         }
         if err := validateAccountRatingConfig(cfg); err != nil {
@@ -1288,6 +1311,16 @@ func validateStarGiftConfig(cfg Config) error {
         }
         if cfg.StarGiftResellMinTon > 0 && cfg.StarGiftResellMaxTon > 0 && cfg.StarGiftResellMinTon > cfg.StarGiftResellMaxTon {
                 return fmt.Errorf("TELESRV_STARGIFT_RESELL_MIN_TON_NANOTON must not exceed TELESRV_STARGIFT_RESELL_MAX_TON_NANOTON")
+        }
+        return nil
+}
+
+// validateSMSJobsConfig (раунд 67) — параметры программы «Premium за смс»
+// (smsjobs): отрицательные значения запрещены; 0 REQUIRED/REWARD означает
+// доменный дефолт, 0 DAILY_LIMIT — лимит по необходимому кол-ву смс.
+func validateSMSJobsConfig(cfg Config) error {
+        if cfg.SMSJobsRequiredSMS < 0 || cfg.SMSJobsRewardMonths < 0 || cfg.SMSJobsDailyLimit < 0 {
+                return fmt.Errorf("TELESRV_SMSJOBS_REQUIRED_SMS / TELESRV_SMSJOBS_REWARD_MONTHS / TELESRV_SMSJOBS_DAILY_LIMIT must be non-negative")
         }
         return nil
 }

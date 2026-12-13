@@ -1353,6 +1353,10 @@ func run(logger *zap.Logger) error {
 		// 配置 TTL 只承担跨进程/异常失效兜底，避免大连接数周期性打满 PG。
 		TempKeyResolveCacheTTL:        cfg.TempKeyResolveCacheTTL,
 		TempKeyResolveCacheMaxEntries: cfg.TempKeyResolveCacheMaxEntries,
+		// Раунд 67: параметры программы «Premium за смс» (smsjobs).
+		SMSJobsRequiredSMS:  cfg.SMSJobsRequiredSMS,
+		SMSJobsRewardMonths: cfg.SMSJobsRewardMonths,
+		SMSJobsDailyLimit:   cfg.SMSJobsDailyLimit,
 	}, rpc.Deps{
 		Auth:                 authService,
 		AuthDeliveryReports:  authDeliveryReportService,

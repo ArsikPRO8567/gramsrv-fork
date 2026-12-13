@@ -71,7 +71,9 @@ func (s *SMSJobStore) State(_ context.Context, userID int64) (*domain.UserSMSJob
 }
 
 // Join включает участие (smsjobs.join); неэлегибельному — NOT_ELIGIBLE.
-func (s *SMSJobStore) Join(ctx context.Context, userID int64, now int) (*domain.UserSMSJobs, error) {
+// Раунд 67: параметры счётчика нового участника — из конфига оператора
+// (<=0 — доменные дефолты); сохранённые значения не перезаписываются.
+func (s *SMSJobStore) Join(ctx context.Context, userID int64, requiredSMS, rewardMonths, now int) (*domain.UserSMSJobs, error) {
 	if s == nil || userID <= 0 {
 		return nil, domain.ErrSMSJobsNotEligible
 	}
@@ -85,6 +87,12 @@ func (s *SMSJobStore) Join(ctx context.Context, userID int64, now int) (*domain.
 	if !eligible {
 		return nil, domain.ErrSMSJobsNotEligible
 	}
+	if requiredSMS <= 0 {
+		requiredSMS = domain.SMSJobDefaultRequired
+	}
+	if rewardMonths <= 0 {
+		rewardMonths = domain.SMSJobDefaultRewardMonths
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if st, ok := s.states[userID]; ok {
@@ -94,8 +102,8 @@ func (s *SMSJobStore) Join(ctx context.Context, userID int64, now int) (*domain.
 	st := &domain.UserSMSJobs{
 		UserID:       userID,
 		Joined:       true,
-		RequiredSMS:  domain.SMSJobDefaultRequired,
-		RewardMonths: domain.SMSJobDefaultRewardMonths,
+		RequiredSMS:  requiredSMS,
+		RewardMonths: rewardMonths,
 		CounterSince: now,
 		RecentSince:  now,
 	}
@@ -332,6 +340,44 @@ func (s *SMSJobStore) ReleaseReward(_ context.Context, userID int64) error {
 	return nil
 }
 
+// IssueSentJobs выпускает count заданий-записей истории смс (раунд 67,
+// /smsjob add): Y-land «+42», статус finished. Не участник — NOT_JOINED.
+func (s *SMSJobStore) IssueSentJobs(_ context.Context, userID int64, count, now int) ([]*domain.SMSJob, error) {
+	if s == nil || userID <= 0 || count <= 0 {
+		return nil, domain.ErrSMSJobsNotJoined
+	}
+	if now <= 0 {
+		now = int(time.Now().Unix())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.states[userID]
+	if !ok || !st.Joined {
+		return nil, domain.ErrSMSJobsNotJoined
+	}
+	jobs := make([]*domain.SMSJob, 0, count)
+	for i := 0; i < count; i++ {
+		id, err := domain.NewSMSJobID()
+		if err != nil {
+			return nil, err
+		}
+		phone, err := domain.NewSMSJobYLandPhone()
+		if err != nil {
+			return nil, err
+		}
+		text, err := domain.SMSJobsSimulatedText()
+		if err != nil {
+			return nil, err
+		}
+		job := &domain.SMSJob{ID: id, UserID: userID, PhoneNumber: phone,
+			Text: text, Status: domain.SMSJobStatusFinished,
+			CreatedAt: now, FinishedAt: now}
+		s.jobs[id] = job
+		jobs = append(jobs, cloneSMSJob(job))
+	}
+	return jobs, nil
+}
+
 // Reset операторски снимает участие и обнуляет счётчики.
 func (s *SMSJobStore) Reset(_ context.Context, userID int64) error {
 	if s == nil || userID <= 0 {
@@ -341,6 +387,28 @@ func (s *SMSJobStore) Reset(_ context.Context, userID int64) error {
 	defer s.mu.Unlock()
 	delete(s.states, userID)
 	return nil
+}
+
+// AllJobs — тестовый доступ к заданиям участника (включая выданные
+// IssueSentJobs записи истории); в интерфейсе стора не нужен.
+func (s *SMSJobStore) AllJobs(userID int64) []*domain.SMSJob {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*domain.SMSJob, 0)
+	for _, job := range s.jobs {
+		if job.UserID == userID {
+			out = append(out, cloneSMSJob(job))
+		}
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].CreatedAt < out[j-1].CreatedAt; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
+	}
+	return out
 }
 
 // Гарантия соответствия интерфейсу store.SMSJobsStore.

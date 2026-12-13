@@ -18,7 +18,11 @@ type SMSJobsStore interface {
 	State(ctx context.Context, userID int64) (*domain.UserSMSJobs, bool, error)
 	// Join включает участие (smsjobs.join). Неэлегибельный пользователь —
 	// domain.ErrSMSJobsNotEligible; повторный join — идемпотентное чтение.
-	Join(ctx context.Context, userID int64, now int) (*domain.UserSMSJobs, error)
+	// requiredSMS/rewardMonths — параметры счётчика нового участника
+	// (раунд 67: .env TELESRV_SMSJOBS_REQUIRED_SMS /
+	// TELESRV_SMSJOBS_REWARD_MONTHS; <=0 — доменные дефолты); у уже
+	// подключившегося участника значения не перезаписываются.
+	Join(ctx context.Context, userID int64, requiredSMS, rewardMonths, now int) (*domain.UserSMSJobs, error)
 	// Leave выключает участие (smsjobs.leave). Не участник —
 	// domain.ErrSMSJobsNotJoined.
 	Leave(ctx context.Context, userID int64) error
@@ -52,6 +56,12 @@ type SMSJobsStore interface {
 	// ReleaseReward откатывает claim при ошибке выдачи награды — счётчик
 	// остаётся заполненным, следующая попытка повторит выдачу.
 	ReleaseReward(ctx context.Context, userID int64) error
+	// IssueSentJobs выпускает count уже отправленных заданий участнику
+	// (раунд 67, /smsjob add): записи истории смс со служебными номерами
+	// Y-land (страна по коду +42), статус finished — участнику не требуется
+	// ничего отправлять или завершать (повторный finishJob не считает).
+	// Не участник — domain.ErrSMSJobsNotJoined.
+	IssueSentJobs(ctx context.Context, userID int64, count, now int) ([]*domain.SMSJob, error)
 	// Reset операторски снимает участие и обнуляет счётчики (удаление строки).
 	Reset(ctx context.Context, userID int64) error
 }

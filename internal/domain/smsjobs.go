@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"math/big"
 )
 
 // Раунд 65: peer-to-peer login program (smsjobs) — участники программы
@@ -11,6 +13,14 @@ import (
 // пользователям (smsJob#e6a1eeb8) и за заполнение счётчика отправленных смс
 // получают премиум-подписку гифткодом от сервисного аккаунта. Документация:
 // https://corefork.telegram.org/methods#working-with-sms-jobs.
+//
+// Раунд 67: параметры счётчика (необходимое кол-во смс, месяцы награды,
+// дневной лимит) настраиваются оператором через .env
+// (TELESRV_SMSJOBS_REQUIRED_SMS / TELESRV_SMSJOBS_REWARD_MONTHS /
+// TELESRV_SMSJOBS_DAILY_LIMIT) и применяются при smsjobs.join, на экране
+// подключения (smsjobs.eligibleToJoin.monthly_sent_sms) и в статусе
+// (smsjobs.status.recent_remains); команда /smsjob add выпускает задания-
+// записи истории смс со служебными номерами страны Y-land (код +42).
 //
 // Методы помечены в документации «official clients only» — на сервере право
 // участия гейтится флагом users.smsjobs_available (миграция 0216), который
@@ -33,18 +43,23 @@ const (
 	SMSJobDefaultRewardMonths = 3
 	// SMSJobsRecentWindow — окно дневного лимита, сек (24 часа).
 	SMSJobsRecentWindow = 86400
-	// SMSJobsRecentDailyLimit — дневной лимит отправленных смс
-	// (остаток до лимита отдаётся в smsjobs.status.recent_remains).
-	SMSJobsRecentDailyLimit = 50
 	// SMSJobsTermsURL — ссылка на условия программы
 	// (smsjobs.eligibleToJoin.terms_url / smsjobs.status.terms_url).
 	SMSJobsTermsURL = "https://telegram.org/tour/sms-jobs"
-	// SMSJobsMonthlySentEstimate — оценка месячного объёма смс на экране
-	// подключения (smsjobs.eligibleToJoin.monthly_sent_sms).
-	SMSJobsMonthlySentEstimate = SMSJobsRecentDailyLimit * 30
 	// SMSJobMaxAddCount — потолок разового добавления счётчика командой
 	// /smsjob add.
 	SMSJobMaxAddCount = 100000
+	// SMSJobsMaxIssuedJobsPerAdd — потолок заданий-записей истории,
+	// выпускаемых одной командой /smsjob add: каждое задание уходит
+	// участнику push-ом updateSmsJob, поэтому выдача ограничена независимо
+	// от добавленного к счётчику количества.
+	SMSJobsMaxIssuedJobsPerAdd = 100
+	// SMSJobsServicePhonePrefix / SMSJobsServicePhoneDigits — служебный код
+	// страны Y-land: номера смс, «отправленных» участником по заданию
+	// сервисного аккаунта (/smsjob add); клиент показывает такую страну по
+	// коду номера (задания из auth.sendCode несут реальный номер).
+	SMSJobsServicePhonePrefix = "+42"
+	SMSJobsServicePhoneDigits = 9
 )
 
 // Статус задания в sms_jobs.status.
@@ -129,14 +144,46 @@ func SMSJobsRecentSentFor(s *UserSMSJobs, now int) int {
 	return s.RecentSent
 }
 
-// SMSJobsRecentRemains вычисляет остаток дневного лимита
-// (smsjobs.status.recent_remains).
-func SMSJobsRecentRemains(s *UserSMSJobs, now int) int {
-	sent := SMSJobsRecentSentFor(s, now)
-	if sent >= SMSJobsRecentDailyLimit {
+// SMSJobsRecentRemainsFor вычисляет остаток дневного лимита
+// (smsjobs.status.recent_remains). Лимит задаёт оператор через .env
+// (TELESRV_SMSJOBS_DAILY_LIMIT); 0 лимита (конфиг не задан и у участника
+// нет необходимого кол-ва смс) означает пустой остаток.
+func SMSJobsRecentRemainsFor(s *UserSMSJobs, dailyLimit, now int) int {
+	if s == nil || dailyLimit <= 0 {
 		return 0
 	}
-	return SMSJobsRecentDailyLimit - sent
+	sent := SMSJobsRecentSentFor(s, now)
+	if sent >= dailyLimit {
+		return 0
+	}
+	return dailyLimit - sent
+}
+
+// NewSMSJobYLandPhone генерирует номер служебной страны Y-land для заданий,
+// выданных командой /smsjob add: «+42» и случайные цифры; клиент показывает
+// по коду номера страну Y-land в истории отправленных смс.
+func NewSMSJobYLandPhone() (string, error) {
+	max := 1
+	for i := 0; i < SMSJobsServicePhoneDigits; i++ {
+		max *= 10
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s%0*d", SMSJobsServicePhonePrefix, SMSJobsServicePhoneDigits, n.Int64()), nil
+}
+
+// SMSJobsSimulatedText — текст смс, «отправленной» участником по заданию
+// сервисного аккаунта (/smsjob add): формат продуктивных сообщений Telegram
+// со случайным кодом (задания-записи истории не связаны с реальными кодами
+// подтверждения).
+func SMSJobsSimulatedText() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Telegram code: %06d. Do not give this code to anyone, even if they say they are from Telegram!", n.Int64()), nil
 }
 
 // SMSJobsRecentSinceFor возвращает начало актуального дневного окна

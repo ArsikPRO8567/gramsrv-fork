@@ -74,19 +74,28 @@ func (s *SMSJobStore) State(ctx context.Context, userID int64) (*domain.UserSMSJ
 
 // Join включает участие (smsjobs.join): строка user_sms_jobs создаётся
 // только элегибельному пользователю; повторный join — идемпотентное чтение.
-func (s *SMSJobStore) Join(ctx context.Context, userID int64, now int) (*domain.UserSMSJobs, error) {
+// Раунд 67: параметры счётчика нового участника (required_sms /
+// reward_months) берутся из конфига оператора; при повторном join
+// сохранённые значения не перезаписываются.
+func (s *SMSJobStore) Join(ctx context.Context, userID int64, requiredSMS, rewardMonths, now int) (*domain.UserSMSJobs, error) {
 	if s == nil || userID <= 0 {
 		return nil, domain.ErrSMSJobsNotEligible
 	}
 	if now <= 0 {
 		now = int(time.Now().Unix())
 	}
+	if requiredSMS <= 0 {
+		requiredSMS = domain.SMSJobDefaultRequired
+	}
+	if rewardMonths <= 0 {
+		rewardMonths = domain.SMSJobDefaultRewardMonths
+	}
 	st, err := scanUserSMSJobs(s.db.QueryRow(ctx, `
-INSERT INTO user_sms_jobs (user_id, joined, counter_since, recent_since)
-SELECT u.id, true, $2, $2 FROM users u
+INSERT INTO user_sms_jobs (user_id, joined, required_sms, reward_months, counter_since, recent_since)
+SELECT u.id, true, $2, $3, $4, $4 FROM users u
 WHERE u.id = $1 AND u.smsjobs_available AND u.deleted_at IS NULL
 ON CONFLICT (user_id) DO UPDATE SET joined = true, updated_at = now()
-RETURNING `+userSMSJobsColumns, userID, now))
+RETURNING `+userSMSJobsColumns, userID, requiredSMS, rewardMonths, now))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrSMSJobsNotEligible
@@ -319,6 +328,60 @@ func (s *SMSJobStore) ReleaseReward(ctx context.Context, userID int64) error {
 		return fmt.Errorf("release smsjobs reward: %w", err)
 	}
 	return nil
+}
+
+// IssueSentJobs выпускает count заданий-записей истории смс участнику
+// (раунд 67, /smsjob add): служебные номера Y-land («+42»), статус
+// finished (записи уже «отправлены» сервисным аккаунтом — участнику не
+// требуется отправлять или завершать их, finishJob по finished-заданию
+// идемпотентен и счётчик не двигает). Не участник — ErrSMSJobsNotJoined.
+func (s *SMSJobStore) IssueSentJobs(ctx context.Context, userID int64, count, now int) ([]*domain.SMSJob, error) {
+	if s == nil || userID <= 0 || count <= 0 {
+		return nil, domain.ErrSMSJobsNotJoined
+	}
+	if now <= 0 {
+		now = int(time.Now().Unix())
+	}
+	ids := make([]string, 0, count)
+	phones := make([]string, 0, count)
+	texts := make([]string, 0, count)
+	jobs := make([]*domain.SMSJob, 0, count)
+	for i := 0; i < count; i++ {
+		id, err := domain.NewSMSJobID()
+		if err != nil {
+			return nil, fmt.Errorf("generate sms job id: %w", err)
+		}
+		phone, err := domain.NewSMSJobYLandPhone()
+		if err != nil {
+			return nil, fmt.Errorf("generate y-land phone: %w", err)
+		}
+		text, err := domain.SMSJobsSimulatedText()
+		if err != nil {
+			return nil, fmt.Errorf("generate simulated sms text: %w", err)
+		}
+		ids = append(ids, id)
+		phones = append(phones, phone)
+		texts = append(texts, text)
+		jobs = append(jobs, &domain.SMSJob{ID: id, UserID: userID,
+			PhoneNumber: phone, Text: text, Status: domain.SMSJobStatusFinished,
+			CreatedAt: now, FinishedAt: now})
+	}
+	tag, err := s.db.Exec(ctx, `
+INSERT INTO sms_jobs (job_id, user_id, phone_number, text, status, created_at, finished_at)
+SELECT u.jid, $2, u.ph, u.tx, 'finished', $3, $3
+FROM unnest($1::varchar[], $4::varchar[], $5::text[]) AS u(jid, ph, tx)
+WHERE EXISTS (SELECT 1 FROM user_sms_jobs sj WHERE sj.user_id = $2 AND sj.joined)`, ids, userID, now, phones, texts)
+	if err != nil {
+		return nil, fmt.Errorf("issue sms jobs: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, domain.ErrSMSJobsNotJoined
+	}
+	if int(tag.RowsAffected()) != count {
+		// Частичная вставка (конкурентный leave) — возвращаем вставленное.
+		jobs = jobs[:tag.RowsAffected()]
+	}
+	return jobs, nil
 }
 
 // Reset операторски снимает участие и обнуляет счётчики.

@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,6 +23,13 @@ import (
 
 func newSMSJobsFixture(t *testing.T) (*rpcChannelFixture, *memory.SMSJobStore, *appusers.Service) {
 	t.Helper()
+	return newSMSJobsFixtureWithConfig(t, Config{})
+}
+
+// newSMSJobsFixtureWithConfig — раунд 67: параметры программы приходят в
+// роутер через rpc.Config (в проде — .env TELESRV_SMSJOBS_*).
+func newSMSJobsFixtureWithConfig(t *testing.T, cfg Config) (*rpcChannelFixture, *memory.SMSJobStore, *appusers.Service) {
+	t.Helper()
 	userStore := memory.NewUserStore()
 	channelStore := memory.NewChannelStore()
 	usersService := appusers.NewService(userStore)
@@ -31,7 +39,7 @@ func newSMSJobsFixture(t *testing.T) (*rpcChannelFixture, *memory.SMSJobStore, *
 		ctx:      context.Background(),
 		users:    userStore,
 		channels: channelStore,
-		router: New(Config{}, Deps{
+		router: New(cfg, Deps{
 			Users:          usersService,
 			Factchecker:    usersService,
 			Channels:       appchannels.NewService(channelStore),
@@ -67,8 +75,11 @@ func TestSMSJobsMethodsFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("isEligibleToJoin with flag: %v", err)
 	}
-	if eligible.TermsURL != domain.SMSJobsTermsURL || eligible.MonthlySentSMS <= 0 {
-		t.Fatalf("eligibleToJoin = %+v, want terms url and monthly estimate", eligible)
+	// Раунд 67: экран подключения показывает целевое число смс —
+	// необходимое кол-во счётчика (дефолт конфига — 10, прежде клиент
+	// получал жёсткую оценку 1500).
+	if eligible.TermsURL != domain.SMSJobsTermsURL || eligible.MonthlySentSMS != domain.SMSJobDefaultRequired {
+		t.Fatalf("eligibleToJoin = %+v, want terms url and monthly = required sms", eligible)
 	}
 
 	// Статус до join — NOT_JOINED.
@@ -90,8 +101,11 @@ func TestSMSJobsMethodsFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getStatus after join: %v", err)
 	}
-	if status.TotalSent != 0 || status.RecentSent != 0 || status.RecentRemains != domain.SMSJobsRecentDailyLimit {
-		t.Fatalf("status = %+v, want empty counters", status)
+	// Раунд 67: recent_remains — остаток дневного лимита; лимит по умолчанию
+	// равен необходимому кол-ву смс (10), потому на пустом счётчике — 10
+	// (прежде клиент получал жёсткий лимит 50).
+	if status.TotalSent != 0 || status.RecentSent != 0 || status.RecentRemains != domain.SMSJobDefaultRequired {
+		t.Fatalf("status = %+v, want empty counters and full target remainder", status)
 	}
 	if status.TermsURL != domain.SMSJobsTermsURL {
 		t.Fatalf("status terms url = %q", status.TermsURL)
@@ -220,7 +234,7 @@ func TestSMSJobAddCommand(t *testing.T) {
 	if err := usersService.SetSMSJobsAvailable(context.Background(), target.ID, true); err != nil {
 		t.Fatalf("set smsjobs_available: %v", err)
 	}
-	if _, err := smsStore.Join(context.Background(), target.ID, 1800000000); err != nil {
+	if _, err := smsStore.Join(context.Background(), target.ID, domain.SMSJobDefaultRequired, domain.SMSJobDefaultRewardMonths, 1800000000); err != nil {
 		t.Fatalf("join target: %v", err)
 	}
 
@@ -252,5 +266,116 @@ func TestSMSJobAddCommand(t *testing.T) {
 	state2, _, _ := smsStore.State(context.Background(), target.ID)
 	if state2.CounterSent != 10 {
 		t.Fatalf("counter after garbage text = %d, want 10", state2.CounterSent)
+	}
+	// Раунд 67: команда выпускает записи истории смс (finished-задания);
+	// счётчик ими не двигается — повторный finishJob идемпотентен.
+	issued := smsStore.AllJobs(target.ID)
+	if len(issued) != 10 {
+		t.Fatalf("issued history jobs = %d, want 10", len(issued))
+	}
+	for _, job := range issued {
+		if !strings.HasPrefix(job.PhoneNumber, domain.SMSJobsServicePhonePrefix) {
+			t.Fatalf("issued job phone = %q, want Y-land prefix %q", job.PhoneNumber, domain.SMSJobsServicePhonePrefix)
+		}
+		if job.Status != domain.SMSJobStatusFinished {
+			t.Fatalf("issued job status = %q, want finished", job.Status)
+		}
+	}
+	if ok, err := r.onSMSJobsFinishJob(f.userCtx(target), &tg.SMSJobsFinishJobRequest{JobID: issued[0].ID}); err != nil || !ok {
+		t.Fatalf("finish issued job = %v, %v, want idempotent true", ok, err)
+	}
+	state3, _, _ := smsStore.State(context.Background(), target.ID)
+	if state3.CounterSent != 10 {
+		t.Fatalf("counter after re-finish of issued job = %d, want 10", state3.CounterSent)
+	}
+}
+
+// TestSMSJobsConfigNumbers — раунд 67: числа на экранах клиента из конфига
+// (.env TELESRV_SMSJOBS_*): экран подключения (monthly_sent_sms), экран
+// статистики (recent_remains) и параметры счётчика нового участника;
+// явный дневной лимит перекрывает производное от счётчика значение.
+func TestSMSJobsConfigNumbers(t *testing.T) {
+	f, smsStore, usersService := newSMSJobsFixtureWithConfig(t, Config{
+		SMSJobsRequiredSMS:  15,
+		SMSJobsRewardMonths: 5,
+	})
+	r := f.router
+	user := f.user(9141, "15550009141", "Participant")
+	ctx := f.userCtx(user)
+	if err := usersService.SetSMSJobsAvailable(context.Background(), user.ID, true); err != nil {
+		t.Fatalf("set smsjobs_available: %v", err)
+	}
+	eligible, err := r.onSMSJobsIsEligibleToJoin(ctx, &tg.SMSJobsIsEligibleToJoinRequest{})
+	if err != nil || eligible.MonthlySentSMS != 15 {
+		t.Fatalf("eligibleToJoin = %+v, %v, want monthly_sent_sms = 15", eligible, err)
+	}
+	if ok, err := r.onSMSJobsJoin(ctx, &tg.SMSJobsJoinRequest{}); err != nil || !ok {
+		t.Fatalf("join = %v, %v", ok, err)
+	}
+	state, found, err := smsStore.State(context.Background(), user.ID)
+	if err != nil || !found || state.RequiredSMS != 15 || state.RewardMonths != 5 {
+		t.Fatalf("state = %+v, %v, %v, want required 15 reward 5", state, found, err)
+	}
+	status, err := r.onSMSJobsGetStatus(ctx, &tg.SMSJobsGetStatusRequest{})
+	if err != nil || status.RecentRemains != 15 {
+		t.Fatalf("status = %+v, %v, want recent_remains = 15 (daily limit = required)", status, err)
+	}
+
+	// Явный дневной лимит из конфига перекрывает значение счётчика.
+	f2, _, usersService2 := newSMSJobsFixtureWithConfig(t, Config{
+		SMSJobsRequiredSMS: 15,
+		SMSJobsDailyLimit:  7,
+	})
+	user2 := f2.user(9143, "15550009143", "Limited")
+	ctx2 := f2.userCtx(user2)
+	if err := usersService2.SetSMSJobsAvailable(context.Background(), user2.ID, true); err != nil {
+		t.Fatalf("set smsjobs_available: %v", err)
+	}
+	if ok, err := f2.router.onSMSJobsJoin(ctx2, &tg.SMSJobsJoinRequest{}); err != nil || !ok {
+		t.Fatalf("join = %v, %v", ok, err)
+	}
+	status, err = f2.router.onSMSJobsGetStatus(ctx2, &tg.SMSJobsGetStatusRequest{})
+	if err != nil || status.RecentRemains != 7 {
+		t.Fatalf("status = %+v, %v, want recent_remains = 7 (configured daily limit)", status, err)
+	}
+}
+
+// TestSMSJobsIssueSentJobsHistory — раунд 67: записи истории смс
+// (/smsjob add) — служебные номера Y-land («+42»), статус finished,
+// текст — формат продуктивного смс с кодом; не-участнику — NOT_JOINED;
+// записи доступны участнику через smsjobs.getSmsJob.
+func TestSMSJobsIssueSentJobsHistory(t *testing.T) {
+	f, smsStore, usersService := newSMSJobsFixture(t)
+	user := f.user(9142, "15550009142", "Participant")
+	if _, err := smsStore.IssueSentJobs(context.Background(), user.ID, 3, 1800000000); !errors.Is(err, domain.ErrSMSJobsNotJoined) {
+		t.Fatalf("issue jobs without join err = %v, want ErrSMSJobsNotJoined", err)
+	}
+	if err := usersService.SetSMSJobsAvailable(context.Background(), user.ID, true); err != nil {
+		t.Fatalf("set smsjobs_available: %v", err)
+	}
+	if _, err := smsStore.Join(context.Background(), user.ID, domain.SMSJobDefaultRequired, domain.SMSJobDefaultRewardMonths, 1800000000); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	jobs, err := smsStore.IssueSentJobs(context.Background(), user.ID, 3, 1800000000)
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("issue jobs = %d, %v, want 3", len(jobs), err)
+	}
+	for _, job := range jobs {
+		if !strings.HasPrefix(job.PhoneNumber, domain.SMSJobsServicePhonePrefix) {
+			t.Fatalf("job phone = %q, want Y-land prefix %q", job.PhoneNumber, domain.SMSJobsServicePhonePrefix)
+		}
+		if len(job.PhoneNumber) != len(domain.SMSJobsServicePhonePrefix)+domain.SMSJobsServicePhoneDigits {
+			t.Fatalf("job phone = %q, want %d digits after prefix", job.PhoneNumber, domain.SMSJobsServicePhoneDigits)
+		}
+		if job.Status != domain.SMSJobStatusFinished || job.FinishedAt != 1800000000 {
+			t.Fatalf("job = %+v, want finished history record", job)
+		}
+		if !strings.Contains(job.Text, "Telegram code:") {
+			t.Fatalf("job text = %q, want telegram code sms", job.Text)
+		}
+	}
+	got, err := f.router.onSMSJobsGetSmsJob(f.userCtx(user), &tg.SMSJobsGetSMSJobRequest{JobID: jobs[0].ID})
+	if err != nil || got.JobID != jobs[0].ID || got.PhoneNumber != jobs[0].PhoneNumber {
+		t.Fatalf("getSmsJob issued = %+v, %v", got, err)
 	}
 }

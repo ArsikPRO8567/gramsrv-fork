@@ -27,6 +27,16 @@ import (
 // при выдаче кода подтверждения (auth.sendCode), счётчик заполняется
 // завершением заданий (smsjobs.finishJob) и командой сервисных аккаунтов
 // /smsjob add (см. smsjob_command.go).
+//
+// Раунд 67: параметры счётчика — из .env (TELESRV_SMSJOBS_REQUIRED_SMS /
+// TELESRV_SMSJOBS_REWARD_MONTHS / TELESRV_SMSJOBS_DAILY_LIMIT); они же
+// определяют числа на экранах клиента (eligibleToJoin.monthly_sent_sms —
+// экран подключения, status.recent_remains — экран статистики). Награда —
+// гифткод с ценой TON/$ (как у персональных гифткодов /premium, раунд 65);
+// /smsjob add выпускает задания-записи истории смс (Y-land, «+42») и
+// пушит их участнику updateSmsJob. Методов истории смс в TL-схеме нет
+// (схема layer 233: только 7 методов smsjobs.*) — история строится
+// клиентом из заданий (updateSmsJob + smsjobs.getSmsJob).
 
 func smsJobsNotEligibleForbiddenErr() error { return tgerr.New(403, "NOT_ELIGIBLE") }
 func smsJobsNotEligibleJoinErr() error      { return tgerr.New(400, "NOT_ELIGIBLE") }
@@ -64,8 +74,11 @@ func (r *Router) onSMSJobsIsEligibleToJoin(ctx context.Context, _ *tg.SMSJobsIsE
 		return nil, smsJobsNotEligibleForbiddenErr()
 	}
 	return &tg.SMSJobsEligibleToJoin{
-		TermsURL:       domain.SMSJobsTermsURL,
-		MonthlySentSMS: domain.SMSJobsMonthlySentEstimate,
+		TermsURL: domain.SMSJobsTermsURL,
+		// Раунд 67: экран подключения показывает целевое число смс —
+		// необходимое кол-во счётчика из .env (прежде жёсткая оценка
+		// дневного лимита × 30 рисовала клиенту 1500 вместо 10).
+		MonthlySentSMS: r.smsJobsRequiredDefault(),
 	}, nil
 }
 
@@ -89,7 +102,8 @@ func (r *Router) onSMSJobsJoin(ctx context.Context, _ *tg.SMSJobsJoinRequest) (b
 	if !eligible {
 		return false, smsJobsNotEligibleJoinErr()
 	}
-	if _, err := r.deps.SMSJobs.Join(ctx, userID, int(r.clock.Now().Unix())); err != nil {
+	if _, err := r.deps.SMSJobs.Join(ctx, userID, r.smsJobsRequiredDefault(),
+		r.smsJobsRewardMonthsDefault(), int(r.clock.Now().Unix())); err != nil {
 		return false, internalErr()
 	}
 	return true, nil
@@ -168,10 +182,21 @@ func (r *Router) onSMSJobsGetStatus(ctx context.Context, _ *tg.SMSJobsGetStatusR
 		return nil, smsJobsNotJoinedErr()
 	}
 	now := int(r.clock.Now().Unix())
+	// Раунд 67: дневной лимит — из .env (TELESRV_SMSJOBS_DAILY_LIMIT);
+	// 0 — лимит равен необходимому кол-ву смс счётчика участника, тогда
+	// recent_remains на экране статистики показывает остаток до цели
+	// (прежде жёсткий лимит 50 рисовал клиенту «50»).
+	daily := state.RequiredSMS
+	if daily <= 0 {
+		daily = r.smsJobsRequiredDefault()
+	}
+	if r.cfg.SMSJobsDailyLimit > 0 {
+		daily = r.cfg.SMSJobsDailyLimit
+	}
 	out := &tg.SMSJobsStatus{
 		RecentSent:    domain.SMSJobsRecentSentFor(state, now),
 		RecentSince:   domain.SMSJobsRecentSinceFor(state, now),
-		RecentRemains: domain.SMSJobsRecentRemains(state, now),
+		RecentRemains: domain.SMSJobsRecentRemainsFor(state, daily, now),
 		TotalSent:     state.CounterSent,
 		TotalSince:    state.CounterSince,
 		TermsURL:      domain.SMSJobsTermsURL,
@@ -282,11 +307,30 @@ func (r *Router) registerSMSJobs(d *tlprofile.Dispatcher) {
 	})
 }
 
+// smsJobsRequiredDefault — необходимое кол-во смс счётчика из конфига
+// (раунд 67, TELESRV_SMSJOBS_REQUIRED_SMS; <=0 — доменный дефолт).
+func (r *Router) smsJobsRequiredDefault() int {
+	if r.cfg.SMSJobsRequiredSMS > 0 {
+		return r.cfg.SMSJobsRequiredSMS
+	}
+	return domain.SMSJobDefaultRequired
+}
+
+// smsJobsRewardMonthsDefault — месяцы премиум-подписки в награду из
+// конфига (раунд 67, TELESRV_SMSJOBS_REWARD_MONTHS; <=0 — доменный дефолт).
+func (r *Router) smsJobsRewardMonthsDefault() int {
+	if r.cfg.SMSJobsRewardMonths > 0 {
+		return r.cfg.SMSJobsRewardMonths
+	}
+	return domain.SMSJobDefaultRewardMonths
+}
+
 // grantSMSJobsReward — выдача награды за заполненный счётчик участника
-// (раунд 65): премиум-подписка в виде гифткода от сервисного аккаунта 777000
-// «без таблицы с информацией» — сообщение messageActionGiftCode содержит
-// только срок и слаг (без currency/amount/crypto-пары и without via_giveaway),
-// активация — payments.applyGiftCode. Выдача однопобедная: ClaimReward
+// (раунд 65; раунд 67 — сообщение с ценой TON/$): премиум-подписка в виде
+// гифткода от сервисного аккаунта 777000 — messageActionGiftCode со сроком,
+// слагом и ценой (currency/amount + crypto-пара TON, как у персональных
+// гифткодов /premium), без via_giveaway/boost_peer; активация —
+// payments.applyGiftCode. Выдача однопобедная: ClaimReward
 // захватывает право выдачи, при ошибке ReleaseReward откатывает claim
 // (счётчик остаётся заполненным — следующая попытка повторит выдачу);
 // после успешной отправки CompleteReward сбрасывает счётчик и записывает слаг.
@@ -318,13 +362,23 @@ func (r *Router) grantSMSJobsReward(ctx context.Context, targetUserID int64) err
 	}
 	months := state.RewardMonths
 	if months <= 0 {
-		months = domain.SMSJobDefaultRewardMonths
+		months = r.smsJobsRewardMonthsDefault()
 	}
 	now := int(r.clock.Now().Unix())
 	durationDays := months * 30
-	if plan, planErr := r.deps.Premium.Plan(ctx, months); planErr == nil && plan.DurationDays > 0 {
-		durationDays = plan.DurationDays
+	// Раунд 67: цена в сообщении награды — как у персональных гифткодов
+	// /premium (раунд 65): клиент рисует «гифткод + цена TON/$»; без
+	// currency/amount/crypto-пары сообщение рисовалось пустым пузырём.
+	priceStars := int64(premiumCmdFallbackStarsPerMonth) * int64(months)
+	if plan, planErr := r.deps.Premium.Plan(ctx, months); planErr == nil {
+		if plan.DurationDays > 0 {
+			durationDays = plan.DurationDays
+		}
+		if plan.AmountStars > 0 {
+			priceStars = plan.AmountStars
+		}
 	}
+	nanoton := domain.PremiumGiftTonNanoton(priceStars)
 	commandKey := fmt.Sprintf("smsjobreward:%d:%d", targetUserID, state.CounterSince)
 	code, err := r.deps.Premium.CreateGiftCode(ctx, domain.PremiumGiftCodeCreateRequest{
 		Months: months, DurationDays: durationDays, CreatedBy: targetUserID,
@@ -339,7 +393,8 @@ func (r *Router) grantSMSJobsReward(ctx context.Context, targetUserID int64) err
 		return release(err)
 	}
 	if r.deps.Messages != nil {
-		// «Без таблицы с информацией»: только Days + Slug.
+		// «Без таблицы с информацией» — без via_giveaway/boost_peer
+		// (не приз канала), но с ценой: клиент рисует гифткод с «n TON (~ n $)».
 		if _, err := r.deps.Messages.SendPrivateText(ctx, domain.OfficialSystemUserID, domain.SendPrivateTextRequest{
 			SenderUserID:    domain.OfficialSystemUserID,
 			RecipientUserID: targetUserID,
@@ -348,8 +403,12 @@ func (r *Router) grantSMSJobsReward(ctx context.Context, targetUserID int64) err
 			Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService,
 				ServiceAction: &domain.MessageServiceAction{Kind: domain.MessageServiceActionGiftCode,
 					GiftCode: &domain.MessageGiftCodeAction{
-						Days: durationDays,
-						Slug: code.Slug,
+						Days:           durationDays,
+						Slug:           code.Slug,
+						Currency:       "USD",
+						Amount:         domain.GiftTonUsdCents(nanoton),
+						CryptoCurrency: "TON",
+						CryptoAmount:   nanoton,
 					}}},
 		}); err != nil {
 			return release(err)

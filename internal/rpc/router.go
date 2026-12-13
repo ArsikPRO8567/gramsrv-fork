@@ -113,6 +113,19 @@ type Config struct {
 	TempKeyResolveCacheTTL time.Duration
 	// TempKeyResolveCacheMaxEntries 是 temp→perm 解析缓存容量；<=0 用内置默认。
 	TempKeyResolveCacheMaxEntries int
+	// SMSJobsRequiredSMS (раунд 67) — необходимое кол-во смс для заполнения
+	// счётчика программы «Premium за смс» (.env TELESRV_SMSJOBS_REQUIRED_SMS,
+	// по умолчанию 10). Применяется новым участникам при smsjobs.join и
+	// отдаётся на экране подключения (smsjobs.eligibleToJoin.monthly_sent_sms).
+	SMSJobsRequiredSMS int
+	// SMSJobsRewardMonths (раунд 67) — месяцы премиум-подписки в награду за
+	// заполненный счётчик (.env TELESRV_SMSJOBS_REWARD_MONTHS, по умолчанию 3).
+	SMSJobsRewardMonths int
+	// SMSJobsDailyLimit (раунд 67) — дневной лимит смс участника
+	// (smsjobs.status.recent_sent/recent_remains; .env
+	// TELESRV_SMSJOBS_DAILY_LIMIT). 0 — лимит равен необходимому кол-ву смс
+	// счётчика, и recent_remains показывает остаток до цели.
+	SMSJobsDailyLimit int
 }
 
 // Router 把解密后的 RPC 请求按 semantic method 路由到 typed handler（tlprofile.Dispatcher）。

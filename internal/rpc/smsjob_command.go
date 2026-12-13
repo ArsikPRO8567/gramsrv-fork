@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iamxvbaba/td/tg"
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
@@ -29,10 +30,18 @@ import (
 //     исполнение, ошибки только в лог — как у /premium).
 //
 // При заполнении счётчика (counter_sent >= required_sms) сервисный аккаунт
-// отправляет участнику премиум-подписку в виде гифткода «без таблицы с
-// информацией» (grantSMSJobsReward) и счётчик сбрасывается. Все параметры
-// счётчика (необходимое кол-во смс, отправленное кол-во, длительность
-// подписки в награду) хранятся на участнике в user_sms_jobs (миграция 0217).
+// отправляет участнику премиум-подписку в виде гифткода с ценой TON/$
+// (grantSMSJobsReward) и счётчик сбрасывается. Все параметры счётчика
+// (необходимое кол-во смс, отправленное кол-во, длительность подписки
+// в награду) хранятся на участнике в user_sms_jobs (миграция 0217) и
+// задаются .env при подключении (раунд 67).
+//
+// Раунд 67: история смс — команда попутно выпускает участнику задания-
+// записи истории (sms_jobs, служебные номера страны Y-land по коду +42,
+// статус finished — их не требуется завершать) и пушит updateSmsJob;
+// клиент показывает их в «Sent SMS History» (страна и статус). Метода
+// истории в TL-схеме нет — клиент строит список из заданий
+// (updateSmsJob + smsjobs.getSmsJob).
 
 // smsJobCommand — разобранная команда /smsjob add.
 type smsJobCommand struct {
@@ -91,11 +100,30 @@ func (r *Router) execServiceAccountSMSJobCommand(ctx context.Context, actorUserI
 		return
 	}
 	now := int(r.clock.Now().Unix())
-	// Параметры счётчика участника инициализируются дефолтами при первом
-	// подключении (smsjobs.join); команда только добавляет отправленные смс.
+	// Параметры счётчика участника инициализируются при первом подключении
+	// (smsjobs.join, значения .env); команда только добавляет отправленные смс.
 	if _, err := r.deps.SMSJobs.AddCounter(ctx, target.ID, cmd.Count, now); err != nil {
 		r.logServiceCommandFailure(ctx, actorUserID, 0, "smsjob", fmt.Errorf("add smsjob counter for %d: %w", target.ID, err))
 		return
+	}
+	// Раунд 67: записи истории смс — выпускаем finished-задания с номерами
+	// Y-land и пушим updateSmsJob (клиент строит из них «Sent SMS History»).
+	// Потолок выдачи — SMSJobsMaxIssuedJobsPerAdd независимо от добавленного
+	// к счётчику количества; сбой выдачи не ломает команду (счётчик уже
+	// пополнен точным count).
+	issued := cmd.Count
+	if issued > domain.SMSJobsMaxIssuedJobsPerAdd {
+		issued = domain.SMSJobsMaxIssuedJobsPerAdd
+	}
+	jobs, issueErr := r.deps.SMSJobs.IssueSentJobs(ctx, target.ID, issued, now)
+	if issueErr != nil {
+		r.logServiceCommandFailure(ctx, actorUserID, domain.OfficialSystemUserID, "smsjob", fmt.Errorf("issue sms jobs for %d: %w", target.ID, issueErr))
+	} else if len(jobs) > 0 {
+		jobUpdates := make([]tg.UpdateClass, 0, len(jobs))
+		for _, job := range jobs {
+			jobUpdates = append(jobUpdates, &tg.UpdateSMSJob{JobID: job.ID})
+		}
+		r.pushUserUpdates(ctx, target.ID, &tg.Updates{Updates: jobUpdates, Date: now})
 	}
 	// Успех — сервисный аккаунт отвечает простым «Done».
 	r.replySMSJobCommandDone(ctx, actorUserID, now)
