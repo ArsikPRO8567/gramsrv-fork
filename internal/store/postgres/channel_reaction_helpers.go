@@ -53,6 +53,11 @@ func (s *ChannelStore) populateChannelMessagesReactions(ctx context.Context, db 
 	if err := s.populateChannelMessagesPolls(ctx, db, viewerUserID, messages); err != nil {
 		return err
 	}
+	// Раунд 64: факт-чеки (factCheck#b89bfccf) навешиваются в той же точке —
+	// все read-пути сообщений каналов проходят через populateChannelMessagesReactions.
+	if err := s.populateChannelMessagesFactChecks(ctx, db, messages); err != nil {
+		return err
+	}
 	if err := populateChannelMessageUnreadFlags(ctx, db, viewerUserID, messages); err != nil {
 		return err
 	}

@@ -1363,6 +1363,9 @@ func run(logger *zap.Logger) error {
                         help.WithStarGiftResaleLimits(cfg.StarGiftResellMinStars, cfg.StarGiftResellMaxStars,
                                 cfg.StarGiftResellMinTon, cfg.StarGiftResellMaxTon,
                                 1000-cfg.StarGiftStarsCommissionPermille, 1000-cfg.StarGiftTONCommissionPermille),
+                        // Раунд 64: appConfig.can_edit_factcheck — только фактчекерам
+                        // (правило users.CanEditFactChecks: ботам нужен service_account).
+                        help.WithFactcheckerProvider(usersService),
                         help.WithAccountFreezeProvider(adminService)),
                 AppUpdates:    appUpdateResolver,
                 AccountFreeze: adminService,
@@ -1371,6 +1374,9 @@ func run(logger *zap.Logger) error {
                 EphemeralPush: ephemeralStore,
                 Moderation:    moderationService,
                 Users:         usersService,
+                // Раунд 64: право управления факт-чеками — users.factchecker
+                // (ботам — плюс service_account); правило в users.CanEditFactChecks.
+                Factchecker:             usersService,
                 // Раунд 45: правила дарения — флаг service_account (миграция
                 // 0200) и история приватных чатов (правило знакомства бота).
                 GiftActorRules:          userStore,

@@ -729,6 +729,12 @@ type ChannelMessage struct {
 	Media       *MessageMedia
 	// RichMessage 是 Layer 228 富文本消息（richMessage）快照，可选；普通消息恒 nil。
 	RichMessage *MessageRichMessage
+	// FactCheck — факт-чек поста (factCheck#b89bfccf, раунд 64): пояснительный
+	// текст независимого факт-чекера, подтверждающий или опровергающий
+	// информацию поста. Виден всем зрителям независимо от статуса;
+	// выставлять/снимать могут только аккаунты с флагом factchecker
+	// (ботам — плюс service_account). nil = факт-чека нет.
+	FactCheck *MessageFactCheck
 	// FromBoostsApplied 是发送时的 sender boost 数快照（message.from_boosts_applied）。
 	FromBoostsApplied int
 	TTLPeriod         int

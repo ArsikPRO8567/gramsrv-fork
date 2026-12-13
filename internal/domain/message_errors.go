@@ -34,4 +34,11 @@ var (
 	// ErrPinnedDialogsTooMuch 映射 PINNED_DIALOGS_TOO_MUCH：目标 folder 内
 	// 置顶会话数量达到上限。
 	ErrPinnedDialogsTooMuch = errors.New("pinned dialogs too much")
+	// ErrFactCheckTextTooLong 映射 FACTCHECK_TEXT_TOO_LONG：текст факт-чека
+	// превышает MaxFactCheckLength (appConfig.factcheck_length_limit).
+	ErrFactCheckTextTooLong = errors.New("factcheck text too long")
+	// ErrFactCheckForbidden 映射 403 FACTCHECK_EDIT_FORBIDDEN：аккаунт без
+	// флага factchecker (боты — плюс service_account) пытается управлять
+	// факт-чеками.
+	ErrFactCheckForbidden = errors.New("factcheck edit forbidden")
 )

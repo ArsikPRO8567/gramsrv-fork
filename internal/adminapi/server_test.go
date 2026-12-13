@@ -640,6 +640,11 @@ func (fakeService) SetServiceAccount(_ context.Context, req admin.SetServiceAcco
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }
 
+// SetFactchecker — раунд 64: переключение флага фактчекера (миграция 0214).
+func (fakeService) SetFactchecker(_ context.Context, req admin.SetFactcheckerRequest) (admin.CommandResult, error) {
+	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
+}
+
 func (fakeService) GiveGift(_ context.Context, req admin.GiveGiftRequest) (admin.CommandResult, error) {
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }

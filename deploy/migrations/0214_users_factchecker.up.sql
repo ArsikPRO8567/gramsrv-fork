@@ -1,0 +1,18 @@
+-- Раунд 64: флаг factchecker в таблице users.
+--
+-- Факт-чеки (factCheck#b89bfccf) на официальном сервере — функция
+-- сотрудников Telegram: пояснительный текст под постами каналов,
+-- подтверждающий или опровергающий информацию (messages.editFactCheck /
+-- messages.deleteFactCheck / messages.getFactCheck,
+-- https://corefork.telegram.org/methods#working-with-fact-checks).
+--
+-- Флаг factchecker открывает управление факт-чеками обычным аккаунтам.
+-- Ботам дополнительно требуется флаг service_account (миграция 0200):
+-- правило проверки права — factchecker AND (NOT is_bot OR service_account),
+-- см. users.CanEditFactChecks.
+--
+-- Флаг по умолчанию false; выставляется оператором через админ-API
+-- (POST /v1/accounts/set-factchecker) и кнопкой в админке (настройки
+-- аккаунта/бота). Клиентский гейт — appConfig.can_edit_factcheck,
+-- который включается только аккаунтам с этим флагом.
+ALTER TABLE public.users ADD COLUMN factchecker boolean NOT NULL DEFAULT false;

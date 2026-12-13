@@ -34,6 +34,9 @@ const (
         ActionSetUserFlags            = "account.set_flags"
         ActionSetSupport              = "account.set_support"
         ActionSetServiceAccount       = "account.set_service_account"
+        // ActionSetFactchecker — раунд 64: переключение флага factchecker
+        // (миграция 0214) — право управления факт-чеками постов каналов.
+        ActionSetFactchecker          = "account.set_factchecker"
         ActionSetUsername             = "account.set_username"
         ActionSetProfile              = "account.set_profile"
         ActionSetPhone                = "account.set_phone"
@@ -238,6 +241,11 @@ type UsersService interface {
         SetScamFake(ctx context.Context, userID int64, scam, fake bool) (domain.User, error)
         SetSupport(ctx context.Context, userID int64, support bool) (domain.User, error)
         SetServiceAccount(ctx context.Context, userID int64, service bool) error
+        // Factchecker/SetFactchecker — раунд 64 (миграция 0214): чтение и
+        // переключение флага фактчекера; ботам для управления факт-чеками
+        // дополнительно нужен service_account (правило в users.CanEditFactChecks).
+        Factchecker(ctx context.Context, userID int64) (bool, error)
+        SetFactchecker(ctx context.Context, userID int64, factchecker bool) error
         UpdateUsername(ctx context.Context, userID int64, username string) (domain.User, error)
         UpdateColor(ctx context.Context, userID int64, forProfile bool, color domain.PeerColor) (domain.User, error)
         UpdateEmojiStatus(ctx context.Context, userID int64, status domain.UserEmojiStatus) (domain.User, error)
@@ -1220,6 +1228,15 @@ type SetServiceAccountRequest struct {
         ServiceAccount bool  `json:"service_account"`
 }
 
+// SetFactcheckerRequest — раунд 64: выставить/снять флаг factchecker
+// (миграция 0214): право управления факт-чеками постов каналов. Ботам
+// дополнительно требуется service_account (правило users.CanEditFactChecks).
+type SetFactcheckerRequest struct {
+        CommandMeta
+        UserID      int64 `json:"user_id"`
+        Factchecker bool  `json:"factchecker"`
+}
+
 type SetUsernameRequest struct {
         CommandMeta
         UserID   int64  `json:"user_id"`
@@ -1897,14 +1914,14 @@ func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (Co
                                         updated = u
                                 } else {
                                         _, updated, err = s.premium.Grant(ctx, domain.PremiumAdminGrantRequest{
-                                        	UserID: req.UserID, ActorUserID: actorID, Months: req.Months,
-                                        	DurationDays: durationDays, Date: int(s.now().Unix()),
-                                        	Reason: req.Reason, CommandKey: strings.TrimSpace(req.CommandID),
-                                        	// fixes 22 #3: строка отправителя и режим гифткода наследуются из
-                                        	// админки — раньше поля терялись и сообщения уходили от 0 без цены.
-                                        	AsGiftcode:   req.AsGiftcode,
-                                        	SenderUserID: req.SenderUserID,
-                                        	})
+                                                UserID: req.UserID, ActorUserID: actorID, Months: req.Months,
+                                                DurationDays: durationDays, Date: int(s.now().Unix()),
+                                                Reason: req.Reason, CommandKey: strings.TrimSpace(req.CommandID),
+                                                // fixes 22 #3: строка отправителя и режим гифткода наследуются из
+                                                // админки — раньше поля терялись и сообщения уходили от 0 без цены.
+                                                AsGiftcode:   req.AsGiftcode,
+                                                SenderUserID: req.SenderUserID,
+                                                })
                                 }
                         }
                 } else {
@@ -2548,6 +2565,60 @@ func (s *Service) usersSetServiceAccountIfAvailable(ctx context.Context, userID 
                 }
         }
         if err := s.users.SetServiceAccount(ctx, userID, service); err != nil {
+                return previous, err
+        }
+        return previous, nil
+}
+
+// SetFactchecker выставляет/снимает флаг factchecker (миграция 0214, раунд 64):
+// право управления факт-чеками постов каналов (messages.editFactCheck /
+// messages.deleteFactCheck; appConfig.can_edit_factcheck гейтит клиентский UI).
+// Ботам для управления факт-чеками дополнительно требуется service_account —
+// правило применяется в users.CanEditFactChecks, админ-переключатель флага
+// от него не зависит. Флаг не связан с support/service_account.
+func (s *Service) SetFactchecker(ctx context.Context, req SetFactcheckerRequest) (CommandResult, error) {
+        if req.UserID <= 0 {
+                return CommandResult{}, fmt.Errorf("user_id is required")
+        }
+        if s == nil || s.users == nil {
+                return CommandResult{}, fmt.Errorf("admin user dependency is not configured")
+        }
+        return s.runCommand(ctx, req.CommandMeta, ActionSetFactchecker, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+                u, found, err := s.users.AdminUser(ctx, req.UserID)
+                if err != nil {
+                        return CommandResult{}, err
+                }
+                if !found {
+                        return CommandResult{}, domain.ErrUserNotFound
+                }
+                previous, err := s.usersSetFactcheckerIfAvailable(ctx, req.UserID, req.Factchecker)
+                if err != nil {
+                        return CommandResult{}, err
+                }
+                details := map[string]any{"previous_factchecker": previous, "new_factchecker": req.Factchecker}
+                if req.DryRun {
+                        details["would_change"] = previous != req.Factchecker
+                        return CommandResult{Message: "dry-run completed", Details: details}, nil
+                }
+                if err := s.notifyUserChanged(ctx, u); err != nil {
+                        details["notify_error"] = err.Error()
+                }
+                return CommandResult{Message: "factchecker updated", Details: details}, nil
+        })
+}
+
+// usersSetFactcheckerIfAvailable применяет флаг и возвращает прежнее
+// значение; store без чтения флага (legacy-подделка) даёт false.
+func (s *Service) usersSetFactcheckerIfAvailable(ctx context.Context, userID int64, factchecker bool) (bool, error) {
+        previous := false
+        if flagReader, ok := any(s.users).(interface {
+                Factchecker(ctx context.Context, userID int64) (bool, error)
+        }); ok {
+                if v, err := flagReader.Factchecker(ctx, userID); err == nil {
+                        previous = v
+                }
+        }
+        if err := s.users.SetFactchecker(ctx, userID, factchecker); err != nil {
                 return previous, err
         }
         return previous, nil

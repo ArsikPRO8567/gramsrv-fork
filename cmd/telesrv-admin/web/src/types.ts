@@ -83,6 +83,8 @@ export type AccountDetail = {
   Scam: boolean;
   Fake: boolean;
   Support: boolean;
+  // Раунд 64 (миграция 0214): флаг фактчекера — право управления факт-чеками.
+  Factchecker: boolean;
   Bot: boolean;
   LoginEmail: string;
   StarsBalance: number;
@@ -238,6 +240,9 @@ export type BotDetail = {
   About: string;
   Description: string;
   OwnerUsername: string;
+  // Раунд 64 (миграция 0214): флаг фактчекера; для управления факт-чеками
+  // боту дополнительно нужен флаг service_account.
+  Factchecker: boolean;
   AuditLogs: AuditLogRow[];
 };
 

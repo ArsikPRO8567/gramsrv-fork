@@ -837,6 +837,11 @@ func (s *ChannelStore) populateChannelMessagesReactionsLocked(viewerUserID int64
 	}
 	for i := range messages {
 		messages[i].Media = enrichPollMediaForViewer(s.polls, messages[i].Media, viewerUserID, now)
+		// Раунд 64: факт-чек поста канала — все read-пути проходят через
+		// populateChannelMessagesReactionsLocked (паритет с postgres).
+		if fc := s.factCheckLocked(messages[i].ChannelID, messages[i].ID); fc != nil {
+			messages[i].FactCheck = fc
+		}
 		ch := channelsByID[messages[i].ChannelID]
 		if ch.ID == 0 {
 			ch = s.channels[messages[i].ChannelID]

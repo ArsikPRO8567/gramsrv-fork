@@ -323,13 +323,16 @@ const accountCollectibleUsernamesColumn = `COALESCE((
 ), '[]'::jsonb)`
 
 type AccountDetail struct {
-	Account        AccountRow
-	About          string
-	LastSeenAt     int64
-	Verified       bool
-	Scam           bool
-	Fake           bool
-	Support        bool
+	Account    AccountRow
+	About      string
+	LastSeenAt int64
+	Verified   bool
+	Scam       bool
+	Fake       bool
+	Support    bool
+	// Factchecker — раунд 64 (миграция 0214): флаг фактчекера; ботам для
+	// управления факт-чеками дополнительно нужен service_account.
+	Factchecker    bool
 	Bot            bool
 	LoginEmail     string
 	StarsBalance   int64
@@ -658,7 +661,10 @@ type BotDetail struct {
 	About         string
 	Description   string
 	OwnerUsername string
-	AuditLogs     []AuditLogRow
+	// Factchecker — раунд 64 (миграция 0214): флаг фактчекера; для управления
+	// факт-чеками боту также нужен service_account (кнопка в админке).
+	Factchecker bool
+	AuditLogs   []AuditLogRow
 }
 
 // ListBots pages over live bot accounts (users.is_bot, not tombstoned) by
@@ -746,14 +752,14 @@ func (s *readStore) BotDetail(ctx context.Context, botUserID int64) (BotDetail, 
 SELECT u.id, COALESCE(NULLIF(u.username, ''), p.username_lower, ''), u.first_name, u.last_name, u.about, u.verified, u.scam, u.fake,
         COALESCE(b.owner_user_id, 0), COALESCE(b.description, ''),
         u.created_at, u.updated_at,
-        COALESCE(b.monthly_users, 0), COALESCE(b.is_popular_bot, false)
+	COALESCE(b.monthly_users, 0), COALESCE(b.is_popular_bot, false), COALESCE(u.factchecker, false)
 FROM users u
 LEFT JOIN bots b ON b.bot_user_id = u.id
 LEFT JOIN peer_usernames p ON p.peer_type = 'user' AND p.peer_id = u.id AND p.editable
 WHERE u.id = $1 AND u.is_bot AND u.deleted_at IS NULL`, botUserID).Scan(
 		&out.Bot.ID, &out.Bot.Username, &out.Bot.FirstName, &out.Bot.LastName, &out.About, &out.Bot.Verified, &out.Bot.Scam, &out.Bot.Fake,
 		&out.Bot.OwnerUserID, &out.Description, &out.Bot.CreatedAt, &out.Bot.UpdatedAt,
-		&out.Bot.MonthlyUsers, &out.Bot.PopularBot,
+		&out.Bot.MonthlyUsers, &out.Bot.PopularBot, &out.Factchecker,
 	)
 	if err != nil {
 		return out, fmt.Errorf("get bot: %w", err)
@@ -968,7 +974,7 @@ func (s *readStore) AccountDetail(ctx context.Context, userID int64) (AccountDet
 	var out AccountDetail
 	err := s.pool.QueryRow(ctx, `
 SELECT u.id, u.phone, u.username, u.first_name, u.last_name, u.created_at, u.updated_at,
-        u.about, u.last_seen_at, u.verified, u.scam, u.fake, u.support, u.is_bot,
+	u.about, u.last_seen_at, u.verified, u.scam, u.fake, u.support, u.factchecker, u.is_bot,
         COALESCE(r.frozen, false), COALESCE(r.reason, ''),
         COALESCE(EXTRACT(EPOCH FROM u.premium_expires_at), 0)::bigint,
         COALESCE(sb.balance, 0)::bigint, COALESCE(sb.granted, false),
@@ -982,7 +988,7 @@ LEFT JOIN account_passwords ap ON ap.user_id = u.id
 LEFT JOIN peer_usernames p ON p.peer_type = 'user' AND p.peer_id = u.id AND p.editable
 WHERE u.id = $1`, userID).Scan(
 		&out.Account.ID, &out.Account.Phone, &out.Account.Username, &out.Account.FirstName, &out.Account.LastName,
-		&out.Account.CreatedAt, &out.Account.UpdatedAt, &out.About, &out.LastSeenAt, &out.Verified, &out.Scam, &out.Fake, &out.Support, &out.Bot,
+		&out.Account.CreatedAt, &out.Account.UpdatedAt, &out.About, &out.LastSeenAt, &out.Verified, &out.Scam, &out.Fake, &out.Support, &out.Factchecker, &out.Bot,
 		&out.Account.Frozen, &out.Account.Reason, &out.Account.PremiumUntil, &out.StarsBalance, &out.StarsGranted, &out.LoginEmail, &out.Account.Username,
 		&out.Account.Collectibles,
 	)

@@ -22,8 +22,10 @@ func TestStarGiftLifecycleMigrationsApply(t *testing.T) {
         // channel_prepaid_giveaways (предоплаченные розыгрыши канала),
         // 0211 — premium_gift_codes (система гифткодов команды /premium).
         // Раунд 64: 0212 — пиры «от»/«для» (user/channel) и флаг as_prize; 0213 — channel_giveaways
-        // у premium_gift_codes.
-        if status.Dirty || status.Empty || status.Version != 213 {
-                t.Fatalf("migration status = %+v, want clean version 213", status)
+        // у premium_gift_codes. 0214 — флаг factchecker в users (право
+        // управления факт-чеками постов каналов); 0215 — таблица
+        // channel_message_fact_checks (факт-чеки постов каналов).
+        if status.Dirty || status.Empty || status.Version != 215 {
+                t.Fatalf("migration status = %+v, want clean version 215", status)
         }
 }

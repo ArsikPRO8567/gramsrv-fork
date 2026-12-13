@@ -405,6 +405,41 @@ func (s *UserStore) SetServiceAccount(ctx context.Context, userID int64, service
 	return nil
 }
 
+// Factchecker читает флаг factchecker (миграция 0214, раунд 64): право
+// управлять факт-чеками постов каналов. Ботам дополнительно требуется
+// service_account — правило в users.CanEditFactChecks. Отсутствие строки
+// = false.
+func (s *UserStore) Factchecker(ctx context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	var factchecker bool
+	if err := s.db.QueryRow(ctx,
+		`SELECT factchecker FROM users WHERE id=$1`, userID).Scan(&factchecker); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read user factchecker: %w", err)
+	}
+	return factchecker, nil
+}
+
+// SetFactchecker выставляет/снимает флаг factchecker (миграция 0214).
+// Операторский путь: админ-API set-factchecker (кнопка в админке,
+// настройки аккаунта/бота). Обновлённая проекция инвалидниется вызывающим
+// слоем (админ-сервис уведомляет кэши как SetSupport).
+func (s *UserStore) SetFactchecker(ctx context.Context, userID int64, factchecker bool) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE users SET factchecker=$2, updated_at=now() WHERE id=$1`, userID, factchecker)
+	if err != nil {
+		return fmt.Errorf("set user factchecker: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
 // HasPrivateChatEver сообщает, существовал ли когда-либо приватный чат между
 // двумя пользователями: активный диалог любой из сторон ИЛИ хотя бы один бокс
 // сообщения в диалоге этих пиров (включая удалённые строки — «имел когда-то»).

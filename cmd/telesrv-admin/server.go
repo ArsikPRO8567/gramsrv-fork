@@ -125,6 +125,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/set-account-flags", s.requireAuthAPI(http.HandlerFunc(s.handleSetUserFlagsAPI)))
 	mux.Handle("POST /api/actions/set-channel-flags", s.requireAuthAPI(http.HandlerFunc(s.handleSetChannelFlagsAPI)))
 	mux.Handle("POST /api/actions/set-support", s.requireAuthAPI(http.HandlerFunc(s.handleSetSupportAPI)))
+	mux.Handle("POST /api/actions/set-factchecker", s.requireAuthAPI(http.HandlerFunc(s.handleSetFactcheckerAPI)))
 	mux.Handle("POST /api/actions/set-account-username", s.requireAuthAPI(http.HandlerFunc(s.handleSetUsernameAPI)))
 	mux.Handle("POST /api/actions/set-account-profile", s.requireAuthAPI(http.HandlerFunc(s.handleSetProfileAPI)))
 	mux.Handle("POST /api/actions/set-account-phone", s.requireAuthAPI(http.HandlerFunc(s.handleSetPhoneAPI)))
@@ -1721,6 +1722,32 @@ func (s *server) handleSetSupportAPI(w http.ResponseWriter, r *http.Request) {
 		Support:     body.Support,
 	}
 	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/set-support", req)
+	writeCommandResultAPI(w, result, err)
+}
+
+type setFactcheckerAPIRequest struct {
+	CommandID   string `json:"command_id"`
+	Reason      string `json:"reason"`
+	Confirm     bool   `json:"confirm"`
+	UserID      int64  `json:"user_id"`
+	Factchecker bool   `json:"factchecker"`
+}
+
+// handleSetFactcheckerAPI — раунд 64: переключение флага factchecker
+// (миграция 0214) через админ-API /v1/accounts/set-factchecker. Флаг
+// открывает управление факт-чеками постов каналов; ботам дополнительно
+// нужен service_account (правило users.CanEditFactChecks).
+func (s *server) handleSetFactcheckerAPI(w http.ResponseWriter, r *http.Request) {
+	var body setFactcheckerAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.SetFactcheckerRequest{
+		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-factchecker"),
+		UserID:      body.UserID,
+		Factchecker: body.Factchecker,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/set-factchecker", req)
 	writeCommandResultAPI(w, result, err)
 }
 

@@ -16,6 +16,9 @@ type UserStore struct {
 	nextID           int64
 	usernameRegistry *CollectibleUsernameStore
 	serviceAccounts  map[int64]bool
+	// factcheckers — флаг factchecker (миграция 0214, раунд 64);
+	// отсутствие записи = false, как у postgres.
+	factcheckers map[int64]bool
 }
 
 // NewUserStore 创建内存 UserStore。内置系统账号
@@ -376,6 +379,34 @@ func (s *UserStore) SetServiceAccount(_ context.Context, userID int64, service b
 		s.serviceAccounts = make(map[int64]bool)
 	}
 	s.serviceAccounts[userID] = service
+	return nil
+}
+
+// Factchecker читает флаг factchecker (миграция 0214, раунд 64): право
+// управлять факт-чеками постов каналов. Ботам дополнительно требуется
+// service_account — правило в users.CanEditFactChecks.
+func (s *UserStore) Factchecker(_ context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.factcheckers[userID], nil
+}
+
+// SetFactchecker выставляет/снимает флаг factchecker. Неизвестный или
+// удалённый id = domain.ErrUserNotFound.
+func (s *UserStore) SetFactchecker(_ context.Context, userID int64, factchecker bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.byID[userID]
+	if !ok || u.Deleted {
+		return domain.ErrUserNotFound
+	}
+	if s.factcheckers == nil {
+		s.factcheckers = make(map[int64]bool)
+	}
+	s.factcheckers[userID] = factchecker
 	return nil
 }
 

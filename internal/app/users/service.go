@@ -126,6 +126,33 @@ func (s *Service) Self(ctx context.Context, userID int64) (domain.User, error) {
 	return s.projectOne(ctx, userID, u)
 }
 
+// CanEditFactChecks — раунд 64: право управлять факт-чеками постов каналов
+// (messages.editFactCheck / messages.deleteFactCheck). Правило (миграция 0214):
+// users.factchecker = true; для ботов дополнительно требуется
+// users.service_account = true — обычные боты факт-чеки вести не могут.
+// Ошибка чтения пробрасывается вызывающему слою.
+func (s *Service) CanEditFactChecks(ctx context.Context, userID int64) (bool, error) {
+	if s == nil || s.users == nil || userID <= 0 {
+		return false, nil
+	}
+	factchecker, err := s.users.Factchecker(ctx, userID)
+	if err != nil || !factchecker {
+		return false, err
+	}
+	u, err := s.loadSelf(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if !u.Bot {
+		return true, nil
+	}
+	service, err := s.users.ServiceAccount(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return service, nil
+}
+
 // ByID 返回指定用户。调用方必须已登录；access_hash 校验在 RPC 边界完成。
 func (s *Service) ByID(ctx context.Context, currentUserID, userID int64) (domain.User, bool, error) {
 	if currentUserID == 0 {
@@ -519,6 +546,40 @@ func (s *Service) SetServiceAccount(ctx context.Context, userID int64, service b
 		return err
 	}
 	if !service {
+		s.refreshCachedUsers(ctx, u)
+	}
+	return nil
+}
+
+// Factchecker читает флаг factchecker (миграция 0214, раунд 64) напрямую из
+// store: право управления факт-чеками постов каналов. Ботам дополнительно
+// требуется service_account — правило в CanEditFactChecks.
+func (s *Service) Factchecker(ctx context.Context, userID int64) (bool, error) {
+	if userID == 0 {
+		return false, ErrNotAuthorized
+	}
+	return s.users.Factchecker(ctx, userID)
+}
+
+// SetFactchecker выставляет/снимает флаг factchecker (миграция 0214):
+// операторский путь админ-переключателя в настройках аккаунта/бота. После
+// записи сбрасывается кэш базовой проекции, чтобы следующий
+// help.getAppConfig вернул актуальный can_edit_factcheck.
+func (s *Service) SetFactchecker(ctx context.Context, userID int64, factchecker bool) error {
+	if userID == 0 {
+		return ErrNotAuthorized
+	}
+	u, found, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return domain.ErrUserNotFound
+	}
+	if err := s.users.SetFactchecker(ctx, userID, factchecker); err != nil {
+		return err
+	}
+	if !factchecker {
 		s.refreshCachedUsers(ctx, u)
 	}
 	return nil

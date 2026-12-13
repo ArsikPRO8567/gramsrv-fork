@@ -997,4 +997,16 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesDeleteTopicHistoryRequest](d, tlprofile.SemanticMethodMessagesDeleteTopicHistory, func(ctx context.Context, layerRequest *tg.MessagesDeleteTopicHistoryRequest) (any, error) {
 		return r.onMessagesDeleteTopicHistory(ctx, layerRequest)
 	})
+	// Раунд 64: факт-чеки постов каналов (factCheck#b89bfccf). Право
+	// управления — только фактчекеры (users.factchecker; ботам — плюс
+	// service_account), чтение — всем зрителям.
+	registerRPC[*tg.MessagesEditFactCheckRequest](d, tlprofile.SemanticMethodMessagesEditFactCheck, func(ctx context.Context, layerRequest *tg.MessagesEditFactCheckRequest) (any, error) {
+		return r.onMessagesEditFactCheck(ctx, layerRequest)
+	})
+	registerRPC[*tg.MessagesDeleteFactCheckRequest](d, tlprofile.SemanticMethodMessagesDeleteFactCheck, func(ctx context.Context, layerRequest *tg.MessagesDeleteFactCheckRequest) (any, error) {
+		return r.onMessagesDeleteFactCheck(ctx, layerRequest)
+	})
+	registerRPC[*tg.MessagesGetFactCheckRequest](d, tlprofile.SemanticMethodMessagesGetFactCheck, func(ctx context.Context, layerRequest *tg.MessagesGetFactCheckRequest) (any, error) {
+		return r.onMessagesGetFactCheck(ctx, layerRequest)
+	})
 }

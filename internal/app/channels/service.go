@@ -1450,6 +1450,39 @@ func (s *Service) EditInlineBotMessage(ctx context.Context, botID int64, req dom
 	return s.channels.EditChannelMessage(ctx, req)
 }
 
+// SetChannelFactCheck — раунд 64: выставление/снятие факт-чека поста канала
+// (messages.editFactCheck / messages.deleteFactCheck). Право проверяет
+// RPC-слой (users.CanEditFactChecks); здесь — валидация запроса и
+// делегирование в хранилище, которое выдаёт updateEditChannelMessage.
+func (s *Service) SetChannelFactCheck(ctx context.Context, userID int64, req domain.SetChannelFactCheckRequest) (domain.EditChannelMessageResult, error) {
+	if s == nil || s.channels == nil || userID == 0 {
+		return domain.EditChannelMessageResult{}, domain.ErrChannelInvalid
+	}
+	if req.UserID == 0 {
+		req.UserID = userID
+	}
+	if req.UserID != userID || req.ChannelID == 0 || req.MsgID <= 0 || req.MsgID > domain.MaxMessageBoxID {
+		return domain.EditChannelMessageResult{}, domain.ErrChannelInvalid
+	}
+	return s.channels.SetChannelFactCheck(ctx, req)
+}
+
+// GetChannelFactCheck возвращает факт-чек поста канала (чтение доступно всем).
+func (s *Service) GetChannelFactCheck(ctx context.Context, channelID int64, msgID int) (*domain.MessageFactCheck, bool, error) {
+	if s == nil || s.channels == nil || channelID <= 0 || msgID <= 0 {
+		return nil, false, nil
+	}
+	return s.channels.GetChannelFactCheck(ctx, channelID, msgID)
+}
+
+// GetChannelFactChecks батчит факт-чеки постов одного канала (чтение доступно всем).
+func (s *Service) GetChannelFactChecks(ctx context.Context, channelID int64, msgIDs []int) (map[int]*domain.MessageFactCheck, error) {
+	if s == nil || s.channels == nil || channelID <= 0 {
+		return map[int]*domain.MessageFactCheck{}, nil
+	}
+	return s.channels.GetChannelFactChecks(ctx, channelID, msgIDs)
+}
+
 // DeleteMessages deletes a bounded set of channel/supergroup messages.
 func (s *Service) DeleteMessages(ctx context.Context, userID int64, req domain.DeleteChannelMessagesRequest) (domain.DeleteChannelMessagesResult, error) {
 	if s == nil || s.channels == nil || userID == 0 {

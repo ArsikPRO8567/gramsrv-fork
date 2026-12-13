@@ -63,15 +63,18 @@ func (w channelReadWatermark) advance(userID int64, maxID int) channelReadWaterm
 
 // ChannelStore is an in-memory channel/supergroup store for tests and local development.
 type ChannelStore struct {
-	mu        sync.RWMutex
-	nextID    int64
-	nextHash  int64
-	channels  map[int64]domain.Channel
-	members   map[int64]map[int64]domain.ChannelMember
-	dialogs   map[int64]map[int64]domain.ChannelDialog
-	topics    map[int64]map[int]domain.ChannelForumTopic
-	messages  map[int64][]domain.ChannelMessage
-	reactions map[int64]map[int]map[int64][]domain.ChannelMessagePeerReaction
+	mu       sync.RWMutex
+	nextID   int64
+	nextHash int64
+	channels map[int64]domain.Channel
+	members  map[int64]map[int64]domain.ChannelMember
+	dialogs  map[int64]map[int64]domain.ChannelDialog
+	topics   map[int64]map[int]domain.ChannelForumTopic
+	messages map[int64][]domain.ChannelMessage
+	// factChecks — факт-чеки постов каналов (раунд 64, миграция 0215);
+	// nil/отсутствие записи = пост без факт-чека.
+	factChecks map[int64]map[int]*domain.MessageFactCheck
+	reactions  map[int64]map[int]map[int64][]domain.ChannelMessagePeerReaction
 	// paidReactions 是 per-(channel,message,user) 付费 reaction 累计星数 + 匿名标志。
 	paidReactions map[int64]map[int]map[int64]memoryPaidReaction
 	top           map[int64]map[string]domain.TopMessageReaction

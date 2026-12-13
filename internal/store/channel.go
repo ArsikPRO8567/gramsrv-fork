@@ -149,6 +149,15 @@ type ChannelStore interface {
 	SearchPublicPosts(ctx context.Context, viewerUserID int64, req domain.ChannelSearchPostsRequest) (domain.ChannelHistory, error)
 	SearchJoinedMessages(ctx context.Context, viewerUserID int64, req domain.ChannelGlobalSearchRequest) (domain.ChannelHistory, error)
 	GetChannelMessages(ctx context.Context, viewerUserID, channelID int64, ids []int) (domain.ChannelHistory, error)
+	// GetChannelFactCheck читает факт-чек одного поста канала (раунд 64).
+	// Отсутствие факт-чека — норма: (nil, false, nil).
+	GetChannelFactCheck(ctx context.Context, channelID int64, msgID int) (*domain.MessageFactCheck, bool, error)
+	// GetChannelFactChecks батчит факт-чеки постов одного канала.
+	GetChannelFactChecks(ctx context.Context, channelID int64, msgIDs []int) (map[int]*domain.MessageFactCheck, error)
+	// SetChannelFactCheck выставляет (Text != "") или снимает (Text == "")
+	// факт-чек поста канала и выдаёт updateEditChannelMessage подписчикам
+	// (pts-событие edit_channel_message). Право проверяет RPC-слой.
+	SetChannelFactCheck(ctx context.Context, req domain.SetChannelFactCheckRequest) (domain.EditChannelMessageResult, error)
 	// SearchChannelMedia 返回某频道中属于给定媒体类别的消息(共享媒体标签页),newest-first 分页。
 	SearchChannelMedia(ctx context.Context, viewerUserID, channelID int64, req domain.MediaSearchRequest) (domain.ChannelHistory, error)
 	// CountChannelMediaCategories 返回某频道对当前 viewer 可见消息按基础媒体类别聚合的精确计数。

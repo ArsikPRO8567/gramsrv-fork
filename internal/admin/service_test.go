@@ -784,6 +784,8 @@ type fakeUsersService struct {
 	lastMonths      int
 	verifiedCalls   int
 	serviceAccounts map[int64]bool
+	// factcheckers — флаг фактчекера (раунд 64) для админ-переключателя.
+	factcheckers map[int64]bool
 }
 
 func (f *fakeUsersService) AdminUser(_ context.Context, userID int64) (domain.User, bool, error) {
@@ -859,6 +861,29 @@ func (f *fakeUsersService) SetServiceAccount(_ context.Context, userID int64, se
 		f.serviceAccounts = make(map[int64]bool)
 	}
 	f.serviceAccounts[userID] = service
+	return nil
+}
+
+// Factchecker читает флаг фактчекера (раунд 64, миграция 0214) — паритет с
+// app/users Service, который admin-сервис вызывает через UsersService.
+func (f *fakeUsersService) Factchecker(_ context.Context, userID int64) (bool, error) {
+	_, ok := f.users[userID]
+	if !ok {
+		return false, domain.ErrUserNotFound
+	}
+	return f.factcheckers[userID], nil
+}
+
+// SetFactchecker выставляет/снимает флаг фактчекера.
+func (f *fakeUsersService) SetFactchecker(_ context.Context, userID int64, factchecker bool) error {
+	_, ok := f.users[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	if f.factcheckers == nil {
+		f.factcheckers = make(map[int64]bool)
+	}
+	f.factcheckers[userID] = factchecker
 	return nil
 }
 

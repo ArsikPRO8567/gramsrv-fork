@@ -1135,9 +1135,13 @@ func (s *StarGiftLifecycleStore) TransferStarGift(ctx context.Context, req domai
 			}
 			if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET owner_peer_type='user',owner_peer_id=$2,from_user_id=$3,
                          msg_id=$4,saved_id=0,upgrade_msg_id=$4,gift_date=$5,name_hidden=false,unsaved=$6,pinned_order=0,
-                         can_transfer_at=0 WHERE id=$1`, result.Saved.ID, req.To.ID, req.ActorUserID, msgID, req.Date, req.RecipientUnsaved); err != nil {
+			can_transfer_at=0, message='', message_entities='[]'::jsonb WHERE id=$1`, result.Saved.ID, req.To.ID, req.ActorUserID, msgID, req.Date, req.RecipientUnsaved); err != nil {
 				return err
 			}
+			// Раунд 64: комментарий previous-владельца не переезжает вместе с
+			// подарком к новому владельцу — при простой передаче комментарий
+			// удаляется (и в БД, и в in-memory проекции результата).
+			result.Saved.Message, result.Saved.MessageEntities, result.Saved.NameHidden = "", nil, false
 			if err := registerUserStarGiftMessageRef(ctx, tx, req.To.ID, msgID, result.Saved.ID, result.Unique.ID); err != nil {
 				return err
 			}
@@ -1226,6 +1230,34 @@ func (s *StarGiftLifecycleStore) notifyChannelGiftTransfer(ctx context.Context, 
 		}},
 	})
 	return err
+}
+
+// Раунд 64: комментарий покупателя с маркета в строке peer_star_gifts.
+// Публичный комментарий (show_name, CommentPublic=true) видят все зрители
+// профиля получателя (savedStarGift.message при name_hidden=false);
+// приватный — только получатель (name_hidden=true). Отсутствие комментария
+// при покупке означает пустой комментарий — унаследованный от продавца
+// текст не сохраняется.
+func resaleCommentText(req domain.StarGiftResalePurchaseRequest) string {
+	return strings.TrimSpace(req.Comment)
+}
+
+func resaleCommentEntities(req domain.StarGiftResalePurchaseRequest) []domain.MessageEntity {
+	if resaleCommentText(req) == "" {
+		return nil
+	}
+	return append([]domain.MessageEntity(nil), req.CommentEntities...)
+}
+
+func resaleCommentEntitiesJSON(req domain.StarGiftResalePurchaseRequest) []byte {
+	return encodeStarGiftMessageEntities(resaleCommentEntities(req))
+}
+
+// resaleCommentNameHidden — значение peer_star_gifts.name_hidden для покупки
+// с маркета: приватный комментарий скрывает отправителя и комментарий от
+// всех, кроме получателя (пользователь) / администрации (канал).
+func resaleCommentNameHidden(req domain.StarGiftResalePurchaseRequest) bool {
+	return resaleCommentText(req) != "" && !req.CommentPublic
 }
 
 func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req domain.StarGiftResalePurchaseRequest) (domain.StarGiftTransferResult, error) {
@@ -1395,12 +1427,22 @@ func (s *StarGiftLifecycleStore) PurchaseResaleStarGift(ctx context.Context, req
 				return domain.ErrStarGiftResaleUnavailable
 			}
 			if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET owner_peer_type=$2,owner_peer_id=$3,from_user_id=$4,
-                         msg_id=$5,saved_id=$6,upgrade_msg_id=$5,gift_date=$7,name_hidden=false,unsaved=$8,pinned_order=0,can_transfer_at=0
+	                 msg_id=$5,saved_id=$6,upgrade_msg_id=$5,gift_date=$7,name_hidden=$8,unsaved=$9,pinned_order=0,can_transfer_at=0,
+	                 message=$10, message_entities=$11::jsonb
                          WHERE id=$1`, result.Saved.ID, string(req.To.Type), req.To.ID, messageSenderID, msgID, savedID, req.Date,
-				req.To.Type == domain.PeerTypeUser && req.RecipientUnsaved); err != nil {
+				resaleCommentNameHidden(req),
+				req.To.Type == domain.PeerTypeUser && req.RecipientUnsaved,
+				resaleCommentText(req), resaleCommentEntitiesJSON(req)); err != nil {
 				return err
 			}
 			result.Saved.Unsaved = req.To.Type == domain.PeerTypeUser && req.RecipientUnsaved
+			// Раунд 64: комментарий покупателя с маркета теперь попадает и в
+			// профиль получателя (savedStarGift.message): публичный (show_name)
+			// видят все зрители профиля, приватный — только получатель
+			// (name_hidden). Без комментария — пустой комментарий вместо
+			// унаследованного от продавца.
+			result.Saved.Message, result.Saved.MessageEntities = resaleCommentText(req), resaleCommentEntities(req)
+			result.Saved.NameHidden = resaleCommentNameHidden(req)
 			if req.To.Type == domain.PeerTypeUser {
 				if err := registerUserStarGiftMessageRef(ctx, tx, req.To.ID, msgID, result.Saved.ID, result.Unique.ID); err != nil {
 					return err
@@ -1566,10 +1608,16 @@ WHERE actor_user_id=$1 AND command_key=$2`, req.BuyerUserID, strings.TrimSpace(r
 		saved.Owner = req.To
 		saved.MsgID, saved.SavedID = 0, saved.ID
 		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET owner_peer_type='channel',owner_peer_id=$2,from_user_id=$3,
-                 msg_id=0,saved_id=id,upgrade_msg_id=0,gift_date=$4,name_hidden=false,unsaved=false,pinned_order=0,can_transfer_at=0
-                 WHERE id=$1`, saved.ID, req.To.ID, req.BuyerUserID, req.Date); err != nil {
+	         msg_id=0,saved_id=id,upgrade_msg_id=0,gift_date=$4,name_hidden=$5,unsaved=false,pinned_order=0,can_transfer_at=0,
+	         message=$6, message_entities=$7::jsonb
+	         WHERE id=$1`, saved.ID, req.To.ID, req.BuyerUserID, req.Date,
+			resaleCommentNameHidden(req), resaleCommentText(req), resaleCommentEntitiesJSON(req)); err != nil {
 			return err
 		}
+		// Раунд 64: комментарий покупателя сохраняется в канальной строке
+		// peer_star_gifts: публичный видят все зрители профиля канала,
+		// приватный — только администрация (ViewerCanManage).
+		saved.Message, saved.MessageEntities, saved.NameHidden = resaleCommentText(req), resaleCommentEntities(req), resaleCommentNameHidden(req)
 		result.Saved, result.Unique, result.Balance = saved, gift, balance
 		result.Saved.MsgID, result.Saved.SavedID, result.Saved.UpgradeMsgID, result.Saved.Date = 0, saved.ID, 0, req.Date
 		result.Saved.FromUserID = req.BuyerUserID
@@ -1900,7 +1948,7 @@ func (s *StarGiftLifecycleStore) ResolveStarGiftOffer(ctx context.Context, req d
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE unique_star_gifts SET owner_peer_type='user',owner_peer_id=$2,
-                         last_sale_date=$3,last_sale_currency=$4,last_sale_amount=$5,updated_at=now() WHERE id=$1`, current.ID,
+			last_sale_date=$3,last_sale_currency=$4,last_sale_amount=$5,updated_at=now() WHERE id=$1`, current.ID,
 				locked.BuyerUserID, req.Date, string(locked.Price.Currency), locked.Price.Amount); err != nil {
 				return err
 			}
@@ -1945,10 +1993,14 @@ func (s *StarGiftLifecycleStore) ResolveStarGiftOffer(ctx context.Context, req d
 			}
 			msgID := sent.RecipientMessage.ID
 			if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET owner_peer_type='user',owner_peer_id=$2,from_user_id=$3,
-                         msg_id=$4,saved_id=0,upgrade_msg_id=$4,gift_date=$5,name_hidden=false,unsaved=false,pinned_order=0,can_transfer_at=0
+	                 msg_id=$4,saved_id=0,upgrade_msg_id=$4,gift_date=$5,name_hidden=false,unsaved=false,pinned_order=0,can_transfer_at=0,
+	                 message='', message_entities='[]'::jsonb
                          WHERE id=$1`, result.Saved.ID, result.Offer.BuyerUserID, req.OwnerUserID, msgID, req.Date); err != nil {
 				return err
 			}
+			// Раунд 64: комментарий продавца не переезжает к покупателю при
+			// продаже через оффер — комментарий удаляется.
+			result.Saved.Message, result.Saved.MessageEntities, result.Saved.NameHidden = "", nil, false
 			if err := registerUserStarGiftMessageRef(ctx, tx, result.Offer.BuyerUserID, msgID,
 				result.Saved.ID, result.Unique.ID); err != nil {
 				return err
@@ -2167,10 +2219,14 @@ func (s *StarGiftLifecycleStore) transferStarGiftWithoutPrivateMessage(ctx conte
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET owner_peer_type='channel',owner_peer_id=$2,from_user_id=$3,
-                 msg_id=0,saved_id=id,upgrade_msg_id=0,gift_date=$4,name_hidden=false,unsaved=false,pinned_order=0,can_transfer_at=0 WHERE id=$1`,
+	         msg_id=0,saved_id=id,upgrade_msg_id=0,gift_date=$4,name_hidden=false,unsaved=false,pinned_order=0,can_transfer_at=0,
+	         message='', message_entities='[]'::jsonb WHERE id=$1`,
 			saved.ID, req.To.ID, req.ActorUserID, req.Date); err != nil {
 			return err
 		}
+		// Раунд 64: при переносе подарка на канал комментарий previous-владельца
+		// удаляется — комментарий не следует за подарком.
+		saved.Message, saved.MessageEntities, saved.NameHidden = "", nil, false
 		unique.Owner = req.To
 		saved.Owner, saved.MsgID, saved.SavedID, saved.UpgradeMsgID, saved.Date = req.To, 0, saved.ID, 0, req.Date
 		saved.FromUserID = req.ActorUserID

@@ -260,6 +260,13 @@ type UsersService interface {
         ByIDs(ctx context.Context, currentUserID int64, userIDs []int64) ([]domain.User, error)
 }
 
+// FactcheckerAccess — раунд 64: проверка права управления факт-чеками
+// (users.factchecker; ботам — плюс users.service_account). Реализуется
+// app/users Service (CanEditFactChecks).
+type FactcheckerAccess interface {
+        CanEditFactChecks(ctx context.Context, userID int64) (bool, error)
+}
+
 type CollectiblePhoneService interface {
         CollectiblePhone(ctx context.Context, phone string) (domain.CollectiblePhone, error)
 }
@@ -752,6 +759,14 @@ type ChannelsService interface {
         GetForumTopicsByID(ctx context.Context, userID, channelID int64, ids []int) (domain.ChannelForumTopicList, error)
         SendMessage(ctx context.Context, userID int64, req domain.SendChannelMessageRequest) (domain.SendChannelMessageResult, error)
         EditMessage(ctx context.Context, userID int64, req domain.EditChannelMessageRequest) (domain.EditChannelMessageResult, error)
+        // SetChannelFactCheck — раунд 64: выставление/снятие факт-чека поста
+        // канала; право (factchecker, ботам — плюс service_account) проверяет
+        // Factchecker-зависимость до вызова.
+        SetChannelFactCheck(ctx context.Context, userID int64, req domain.SetChannelFactCheckRequest) (domain.EditChannelMessageResult, error)
+        // GetChannelFactCheck/GetChannelFactChecks — чтение факт-чеков постов
+        // каналов; доступно всем зрителям.
+        GetChannelFactCheck(ctx context.Context, channelID int64, msgID int) (*domain.MessageFactCheck, bool, error)
+        GetChannelFactChecks(ctx context.Context, channelID int64, msgIDs []int) (map[int]*domain.MessageFactCheck, error)
         GetInlineBotMessage(ctx context.Context, botID, channelID int64, id int) (domain.Channel, domain.ChannelMessage, bool, error)
         ListStoryMessageForwards(ctx context.Context, userID int64, req domain.StoryMessageForwardListRequest) (domain.StoryMessageForwardList, error)
         EditInlineBotMessage(ctx context.Context, botID int64, req domain.EditChannelMessageRequest) (domain.EditChannelMessageResult, error)
@@ -1064,6 +1079,10 @@ type Deps struct {
         EphemeralPush        store.EphemeralPushBroker
         Moderation           ModerationService
         Users                UsersService
+        // Factchecker — раунд 64: право управления факт-чеками постов каналов
+        // (users.factchecker; ботам — плюс service_account). nil = право не
+        // выдаётся никому (тестовые подделки без флага).
+        Factchecker             FactcheckerAccess
         // GiftActorRules — раунд 45: флаги service_account (миграция 0200) и
         // история приватных чатов для правила «бот дарит только знакомым».
         // nil = ограничения не применяются (тестовые подделки).

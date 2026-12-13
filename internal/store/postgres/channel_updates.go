@@ -71,6 +71,11 @@ LIMIT $`+fmt.Sprint(len(args)), args...)
 		if err := rows.Err(); err != nil {
 			return domain.ChannelDifference{}, err
 		}
+		// Раунд 64: факт-чеки в TooLong-снапшоте — проекция message.factcheck
+		// должна присутствовать и в первом диффе после переподключения.
+		if err := s.populateChannelMessagesFactChecks(ctx, s.db, diff.NewMessages); err != nil {
+			return domain.ChannelDifference{}, err
+		}
 		if err := populateChannelMessageUnreadFlags(ctx, s.db, req.UserID, diff.NewMessages); err != nil {
 			return domain.ChannelDifference{}, err
 		}
@@ -186,6 +191,12 @@ LIMIT $3`, req.ChannelID, req.Pts, limit)
 	} else if lastPts > diff.Pts {
 		diff.Pts = lastPts
 	}
+	// Раунд 64: факт-чеки в диффе — сообщения, дологруженные из channel_messages
+	// (fallback getChannelMessage), не несут factcheck из payload события;
+	// навешиваем одним батч-запросом.
+	if err := s.populateChannelMessagesFactChecks(ctx, s.db, diff.NewMessages); err != nil {
+		return domain.ChannelDifference{}, err
+	}
 	if err := populateChannelMessageUnreadFlags(ctx, s.db, req.UserID, diff.NewMessages); err != nil {
 		return domain.ChannelDifference{}, err
 	}
@@ -200,6 +211,9 @@ LIMIT $3`, req.ChannelID, req.Pts, limit)
 		otherIdx = append(otherIdx, i)
 	}
 	if len(otherMsgs) > 0 {
+		if err := s.populateChannelMessagesFactChecks(ctx, s.db, otherMsgs); err != nil {
+			return domain.ChannelDifference{}, err
+		}
 		if err := populateChannelMessageUnreadFlags(ctx, s.db, req.UserID, otherMsgs); err != nil {
 			return domain.ChannelDifference{}, err
 		}

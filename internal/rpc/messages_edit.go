@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"telesrv/internal/domain"
 	"unicode/utf8"
 )
@@ -276,6 +277,10 @@ func channelEditErr(err error) error {
 	switch {
 	case errors.Is(err, domain.ErrMessageIDInvalid):
 		return messageIDInvalidErr()
+	case errors.Is(err, domain.ErrFactCheckTextTooLong):
+		// Раунд 64: защита глубины — RPC-слой валидирует длину до вызова
+		// хранилища; тот же код для серверной валидации в store.
+		return tgerr.New(400, "FACTCHECK_TEXT_TOO_LONG")
 	case errors.Is(err, domain.ErrMessageEmpty):
 		return messageEmptyErr()
 	case errors.Is(err, domain.ErrMessageAuthorRequired):

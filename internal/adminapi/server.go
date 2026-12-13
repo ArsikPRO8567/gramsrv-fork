@@ -53,6 +53,7 @@ type Service interface {
 	ExportBotToken(ctx context.Context, req admin.ExportBotTokenRequest) (admin.CommandResult, error)
 	SetSupport(ctx context.Context, req admin.SetSupportRequest) (admin.CommandResult, error)
 	SetServiceAccount(ctx context.Context, req admin.SetServiceAccountRequest) (admin.CommandResult, error)
+	SetFactchecker(ctx context.Context, req admin.SetFactcheckerRequest) (admin.CommandResult, error)
 	SetUsername(ctx context.Context, req admin.SetUsernameRequest) (admin.CommandResult, error)
 	SetProfile(ctx context.Context, req admin.SetProfileRequest) (admin.CommandResult, error)
 	SetPhone(ctx context.Context, req admin.SetPhoneRequest) (admin.CommandResult, error)
@@ -231,6 +232,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/set-flags", s.authenticated(s.handleSetUserFlags))
 	mux.HandleFunc("POST /v1/accounts/set-support", s.authenticated(s.handleSetSupport))
 	mux.HandleFunc("POST /v1/accounts/set-service-account", s.authenticated(s.handleSetServiceAccount))
+	mux.HandleFunc("POST /v1/accounts/set-factchecker", s.authenticated(s.handleSetFactchecker))
 	mux.HandleFunc("POST /v1/accounts/set-username", s.authenticated(s.handleSetUsername))
 	mux.HandleFunc("GET /v1/accounts/{id}/avatar", s.authenticated(s.handleAccountAvatar))
 	mux.HandleFunc("POST /v1/accounts/set-profile", s.authenticated(s.handleSetProfile))
@@ -583,6 +585,18 @@ func (s *Server) handleSetServiceAccount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	result, err := s.svc.SetServiceAccount(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+// handleSetFactchecker — раунд 64: выставить/снять флаг factchecker
+// (миграция 0214) — право управления факт-чеками постов каналов. Ботам
+// дополнительно требуется service_account (правило users.CanEditFactChecks).
+func (s *Server) handleSetFactchecker(w http.ResponseWriter, r *http.Request) {
+	var req admin.SetFactcheckerRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := s.svc.SetFactchecker(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 

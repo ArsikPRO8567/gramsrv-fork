@@ -220,6 +220,12 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
         if m.FromBoostsApplied > 0 {
                 msg.SetFromBoostsApplied(m.FromBoostsApplied)
         }
+        // Раунд 64: факт-чек поста канала (message.factcheck, flags2.3) —
+        // пояснительный текст независимого факт-чекера виден всем зрителям
+        // независимо от статуса (https://corefork.telegram.org/api/factcheck).
+        if fc := tgFactCheck(m.FactCheck); fc.Text.Text != "" || fc.Country != "" {
+                msg.SetFactcheck(fc)
+        }
         if m.Post {
                 // 官方频道 post 自带 views 计数器（初始 1）；signatures 开启时附作者签名。
                 views := m.ViewsCount

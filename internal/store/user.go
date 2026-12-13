@@ -36,6 +36,15 @@ type UserStore interface {
 	// SetServiceAccount выставляет/снимает флаг service_account. Неизвестный
 	// id = domain.ErrUserNotFound.
 	SetServiceAccount(ctx context.Context, userID int64, service bool) error
+	// Factchecker читает флаг factchecker (миграция 0214, раунд 64):
+	// право управлять факт-чеками постов каналов (messages.editFactCheck /
+	// messages.deleteFactCheck). Ботам дополнительно требуется
+	// service_account — правило в users.CanEditFactChecks. Отсутствие
+	// строки = false.
+	Factchecker(ctx context.Context, userID int64) (bool, error)
+	// SetFactchecker выставляет/снимает флаг factchecker. Неизвестный
+	// id = domain.ErrUserNotFound.
+	SetFactchecker(ctx context.Context, userID int64, factchecker bool) error
 	// SweepExpiredPremium 把到期（premium_expires_at <= now）的会员行清空并
 	// 返回清理后的用户（供推送 updateUser）；单次最多处理 limit 行。
 	SweepExpiredPremium(ctx context.Context, now int64, limit int) ([]domain.User, error)

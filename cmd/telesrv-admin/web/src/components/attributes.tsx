@@ -22,6 +22,23 @@ export function SupportAction({ id, support, onDone }: { id: number; support: bo
   );
 }
 
+// FactcheckerAction toggles the fact-checker flag (раунд 64, миграция 0214):
+// право управления факт-чеками постов каналов. Ботам для управления
+// дополнительно нужен флаг service_account — подсказка в подписи кнопки.
+export function FactcheckerAction({ id, factchecker, onDone }: { id: number; factchecker: boolean; onDone: () => void }) {
+  const { t } = useI18n();
+  return (
+    <ActionButton
+      label={factchecker ? t("attr.clearFactchecker") : t("attr.setFactchecker")}
+      icon={<Settings2 size={15} />}
+      tone="neutral"
+      path="/api/actions/set-factchecker"
+      payload={() => ({ user_id: id, factchecker: !factchecker })}
+      onDone={onDone}
+    />
+  );
+}
+
 // UsernameAction sets or clears (empty) a username.
 export function UsernameAction({ idKey, id, path, current, onDone }: {
   idKey: IDKey;
