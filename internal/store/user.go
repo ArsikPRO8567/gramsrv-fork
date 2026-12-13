@@ -45,6 +45,13 @@ type UserStore interface {
 	// SetFactchecker выставляет/снимает флаг factchecker. Неизвестный
 	// id = domain.ErrUserNotFound.
 	SetFactchecker(ctx context.Context, userID int64, factchecker bool) error
+	// SMSJobsAvailable читает флаг участия в peer-to-peer login program
+	// (миграция 0216, раунд 65; users.smsjobs_available). Отсутствие
+	// строки = false.
+	SMSJobsAvailable(ctx context.Context, userID int64) (bool, error)
+	// SetSMSJobsAvailable выставляет/снимает флаг участия в peer-to-peer
+	// login program. Неизвестный id = domain.ErrUserNotFound.
+	SetSMSJobsAvailable(ctx context.Context, userID int64, available bool) error
 	// SweepExpiredPremium 把到期（premium_expires_at <= now）的会员行清空并
 	// 返回清理后的用户（供推送 updateUser）；单次最多处理 limit 行。
 	SweepExpiredPremium(ctx context.Context, now int64, limit int) ([]domain.User, error)

@@ -645,6 +645,12 @@ func (fakeService) SetFactchecker(_ context.Context, req admin.SetFactcheckerReq
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }
 
+// SetSMSJobsAvailable — раунд 65: флаг участия в peer-to-peer login program
+// (миграция 0216, users.smsjobs_available).
+func (fakeService) SetSMSJobsAvailable(_ context.Context, req admin.SetSMSJobsAvailableRequest) (admin.CommandResult, error) {
+	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
+}
+
 func (fakeService) GiveGift(_ context.Context, req admin.GiveGiftRequest) (admin.CommandResult, error) {
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }

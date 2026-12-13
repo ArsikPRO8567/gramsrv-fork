@@ -54,6 +54,9 @@ type Service interface {
 	SetSupport(ctx context.Context, req admin.SetSupportRequest) (admin.CommandResult, error)
 	SetServiceAccount(ctx context.Context, req admin.SetServiceAccountRequest) (admin.CommandResult, error)
 	SetFactchecker(ctx context.Context, req admin.SetFactcheckerRequest) (admin.CommandResult, error)
+	// SetSMSJobsAvailable — раунд 65: флаг участия в peer-to-peer login
+	// program (миграция 0216, users.smsjobs_available).
+	SetSMSJobsAvailable(ctx context.Context, req admin.SetSMSJobsAvailableRequest) (admin.CommandResult, error)
 	SetUsername(ctx context.Context, req admin.SetUsernameRequest) (admin.CommandResult, error)
 	SetProfile(ctx context.Context, req admin.SetProfileRequest) (admin.CommandResult, error)
 	SetPhone(ctx context.Context, req admin.SetPhoneRequest) (admin.CommandResult, error)
@@ -233,6 +236,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/accounts/set-support", s.authenticated(s.handleSetSupport))
 	mux.HandleFunc("POST /v1/accounts/set-service-account", s.authenticated(s.handleSetServiceAccount))
 	mux.HandleFunc("POST /v1/accounts/set-factchecker", s.authenticated(s.handleSetFactchecker))
+	// Раунд 65: флаг участия в peer-to-peer login program (миграция 0216)
+	// — кнопка в админке (настройки аккаунта/бота).
+	mux.HandleFunc("POST /v1/accounts/set-smsjobs", s.authenticated(s.handleSetSMSJobsAvailable))
 	mux.HandleFunc("POST /v1/accounts/set-username", s.authenticated(s.handleSetUsername))
 	mux.HandleFunc("GET /v1/accounts/{id}/avatar", s.authenticated(s.handleAccountAvatar))
 	mux.HandleFunc("POST /v1/accounts/set-profile", s.authenticated(s.handleSetProfile))
@@ -597,6 +603,17 @@ func (s *Server) handleSetFactchecker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.svc.SetFactchecker(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+// handleSetSMSJobsAvailable — раунд 65: переключение флага участия в
+// peer-to-peer login program (users.smsjobs_available, миграция 0216).
+func (s *Server) handleSetSMSJobsAvailable(w http.ResponseWriter, r *http.Request) {
+	var req admin.SetSMSJobsAvailableRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := s.svc.SetSMSJobsAvailable(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 

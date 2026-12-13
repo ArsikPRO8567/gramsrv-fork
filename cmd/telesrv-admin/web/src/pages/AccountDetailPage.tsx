@@ -7,7 +7,7 @@ import { AvatarModal } from "../components/AvatarModal";
 import { AuthorizationTable } from "../components/AuthorizationTable";
 import { Alert, AuditTable, Badge, LoadingSurface, PageFrame, SectionHead, SplitLayout, Summary, UsernameCell } from "../components/ui";
 import { ScamFakeActions, ScamFakeBadges } from "../components/flags";
-import { ColorAction, EmojiStatusAction, FactcheckerAction, LoginEmailAction, PhoneAction, ProfileAction, SupportAction, UsernameAction } from "../components/attributes";
+import { ColorAction, EmojiStatusAction, FactcheckerAction, LoginEmailAction, PhoneAction, ProfileAction, SmsJobsAction, SupportAction, UsernameAction } from "../components/attributes";
 import { useI18n } from "../i18n";
 import { displayName, displayPhone, displayUsername, formatDate, formatUnix, toInt } from "../lib/format";
 import type { Navigate } from "../routing";
@@ -94,7 +94,7 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
               <Summary label={t("account.starsBalance")} value={`${detail.StarsBalance} / ${detail.StarsGranted ? t("account.startingGrantApplied") : t("account.startingGrantPending")}`} />
               <Summary label={t("common.updatedAt")} value={formatDate(account.UpdatedAt) || "-"} />
               <Summary label={t("account.activeSessions")} value={String(detail.Authorizations.length)} />
-              <Summary label={t("account.accountFlags")} value={`support=${detail.Support} bot=${detail.Bot} factchecker=${detail.Factchecker ? 1 : 0}`} />
+              <Summary label={t("account.accountFlags")} value={`support=${detail.Support} bot=${detail.Bot} factchecker=${detail.Factchecker ? 1 : 0} smsjobs=${detail.SMSJobsAvailable ? 1 : 0}`} />
               <Summary label={t("attr.loginEmail")} value={detail.LoginEmail || t("common.none")} />
               <Summary label={t("account.restriction")} value={detail.HasRestriction ? detail.Restriction.Reason || t("account.restricted") : t("common.none")} />
               <Summary label={t("account.freezeSince")} value={detail.Restriction.Since ? formatDate(detail.Restriction.Since) : t("common.none")} />
@@ -239,6 +239,7 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
             <LoginEmailAction id={account.ID} current={detail.LoginEmail} onDone={load} />
             <SupportAction id={account.ID} support={detail.Support} onDone={load} />
             <FactcheckerAction id={account.ID} factchecker={detail.Factchecker} onDone={load} />
+            <SmsJobsAction id={account.ID} smsjobs={detail.SMSJobsAvailable} onDone={load} />
             <UsernameAction idKey="user_id" id={account.ID} path="/api/actions/set-account-username" current={account.Username} onDone={load} />
             <ColorAction idKey="user_id" id={account.ID} path="/api/actions/set-account-color" onDone={load} />
             <EmojiStatusAction idKey="user_id" id={account.ID} path="/api/actions/set-account-emoji-status" onDone={load} />

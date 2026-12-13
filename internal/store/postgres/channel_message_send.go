@@ -250,6 +250,17 @@ func (s *ChannelStore) sendChannelMessageOnce(ctx context.Context, req domain.Se
 	if discussionRef != nil {
 		msg.Replies = &domain.ChannelMessageReplies{Comments: true, ChannelID: discussionRef.ChannelID, RepliesPts: discussion.Event.Pts}
 	}
+	// Раунд 65: факт-чек, переносимый с исходного поста при пересылке
+	// с автором — проекция нового поста (echo + fan-out) сразу содержит
+	// факт-чек; строка пишется в той же транзакции, что и сообщение.
+	if req.FactCheck != nil {
+		msg.FactCheck = &domain.MessageFactCheck{
+			Country:  req.FactCheck.Country,
+			Text:     req.FactCheck.Text,
+			Entities: append([]domain.MessageEntity(nil), req.FactCheck.Entities...),
+			Hash:     domain.FactCheckHash(req.FactCheck.Country, req.FactCheck.Text),
+		}
+	}
 	event := domain.ChannelUpdateEvent{
 		ChannelID:    req.ChannelID,
 		Type:         domain.ChannelUpdateNewMessage,
@@ -288,6 +299,12 @@ func (s *ChannelStore) sendChannelMessageOnce(ctx context.Context, req domain.Se
 		return domain.SendChannelMessageResult{}, err
 	}
 	if err := insertChannelEventTx(ctx, tx, event); err != nil {
+		return domain.SendChannelMessageResult{}, err
+	}
+	// Раунд 65: строка факт-чека копии поста (пересылка с автором) —
+	// в той же транзакции, что и сообщение; чтение любого пути подмешает
+	// её через populateChannelMessagesFactChecks.
+	if err := insertChannelFactCheckTx(ctx, tx, req, msgID); err != nil {
 		return domain.SendChannelMessageResult{}, err
 	}
 	mentionTargets := req.MentionUserIDs
@@ -654,8 +671,8 @@ INSERT INTO channel_messages (
     channel_id, id, random_id, sender_user_id, from_peer_type, from_peer_id,
     send_as_peer_type, send_as_peer_id, message_date, edit_date, post, silent, noforwards,
     body, entities, reply_to, reply_to_msg_id, reply_to_peer_type, reply_to_peer_id, reply_to_top_id,
-	    fwd_from, discussion_channel_id, discussion_message_id, action, pts, deleted, media, reply_markup, rich_message, ttl_period, expires_at, post_author, via_bot_id, from_boosts_applied, grouped_id, saved_peer_type, saved_peer_id, paid_message_stars, suggested_post, send_snapshot, request_fingerprint
-	  ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39::jsonb,$40::jsonb,$41::bytea)`,
+            fwd_from, discussion_channel_id, discussion_message_id, action, pts, deleted, media, reply_markup, rich_message, ttl_period, expires_at, post_author, via_bot_id, from_boosts_applied, grouped_id, saved_peer_type, saved_peer_id, paid_message_stars, suggested_post, send_snapshot, request_fingerprint
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39::jsonb,$40::jsonb,$41::bytea)`,
 		msg.ChannelID, msg.ID, msg.RandomID, msg.SenderUserID, string(msg.From.Type), msg.From.ID,
 		sendAsType, sendAsID, msg.Date, msg.EditDate, msg.Post, msg.Silent, msg.NoForwards,
 		msg.Body, entities, reply, replyMsgID, replyPeerType, replyPeerID, replyTopID,

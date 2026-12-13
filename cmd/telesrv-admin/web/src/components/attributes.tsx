@@ -1,4 +1,4 @@
-import { AtSign, LifeBuoy, Mail, Palette, Phone, Settings2, Smile, UserRoundPen } from "lucide-react";
+import { AtSign, LifeBuoy, Mail, MessageSquareShare, Palette, Phone, Settings2, Smile, UserRoundPen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ActionButton } from "./ActionButton";
 import { useI18n } from "../i18n";
@@ -34,6 +34,24 @@ export function FactcheckerAction({ id, factchecker, onDone }: { id: number; fac
       tone="neutral"
       path="/api/actions/set-factchecker"
       payload={() => ({ user_id: id, factchecker: !factchecker })}
+      onDone={onDone}
+    />
+  );
+}
+
+// SmsJobsAction toggles the peer-to-peer login program availability flag
+// (раунд 65, миграция 0216): право подключить smsjobs.isEligibleToJoin /
+// smsjobs.join — участник отправляет коды подтверждения с номера своего
+// телефона и за заполнение счётчика получает премиум-подписку гифткодом.
+export function SmsJobsAction({ id, smsjobs, onDone }: { id: number; smsjobs: boolean; onDone: () => void }) {
+  const { t } = useI18n();
+  return (
+    <ActionButton
+      label={smsjobs ? t("attr.clearSmsjobs") : t("attr.setSmsjobs")}
+      icon={<MessageSquareShare size={15} />}
+      tone="neutral"
+      path="/api/actions/set-smsjobs"
+      payload={() => ({ user_id: id, smsjobs: !smsjobs })}
       onDone={onDone}
     />
   );

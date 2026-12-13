@@ -8,7 +8,7 @@ import { AvatarModal } from "../components/AvatarModal";
 import { CopyBotTokenModal } from "../components/CopyBotTokenModal";
 import { Alert, AuditTable, Badge, LoadingSurface, PageFrame, SectionHead, SplitLayout, Summary } from "../components/ui";
 import { ScamFakeActions, ScamFakeBadges } from "../components/flags";
-import { ColorAction, EmojiStatusAction, FactcheckerAction, ProfileAction, UsernameAction } from "../components/attributes";
+import { ColorAction, EmojiStatusAction, FactcheckerAction, ProfileAction, SmsJobsAction, UsernameAction } from "../components/attributes";
 import { useI18n } from "../i18n";
 import { displayUsername, formatDate } from "../lib/format";
 import type { Navigate } from "../routing";
@@ -148,6 +148,7 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
             </div>
             <ScamFakeActions idKey="user_id" id={bot.ID} path="/api/actions/set-account-flags" scam={bot.Scam} fake={bot.Fake} onDone={load} />
             <FactcheckerAction id={bot.ID} factchecker={detail.Factchecker} onDone={load} />
+            <SmsJobsAction id={bot.ID} smsjobs={detail.SMSJobsAvailable} onDone={load} />
             <div className="dock-title">{t("attr.attributes")}</div>
             {!bot.System && <button className="btn icon-text" type="button" onClick={() => setAvatarOpen(true)}><ImagePlus size={15} /> {t("avatar.change")}</button>}
             {!bot.System && <ProfileAction id={bot.ID} firstName={bot.FirstName} lastName={bot.LastName} onDone={load} />}

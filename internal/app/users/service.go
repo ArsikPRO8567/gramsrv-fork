@@ -585,6 +585,40 @@ func (s *Service) SetFactchecker(ctx context.Context, userID int64, factchecker 
 	return nil
 }
 
+// SMSJobsAvailable читает флаг участия в peer-to-peer login program
+// (миграция 0216, раунд 65): право подключить программу через
+// smsjobs.isEligibleToJoin / smsjobs.join.
+func (s *Service) SMSJobsAvailable(ctx context.Context, userID int64) (bool, error) {
+	if userID == 0 {
+		return false, ErrNotAuthorized
+	}
+	return s.users.SMSJobsAvailable(ctx, userID)
+}
+
+// SetSMSJobsAvailable выставляет/снимает флаг участия в peer-to-peer login
+// program (миграция 0216): операторский путь админ-переключателя в
+// настройках аккаунта/бота. После записи сбрасывается кэш базовой проекции —
+// как у SetFactchecker.
+func (s *Service) SetSMSJobsAvailable(ctx context.Context, userID int64, available bool) error {
+	if userID == 0 {
+		return ErrNotAuthorized
+	}
+	u, found, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return domain.ErrUserNotFound
+	}
+	if err := s.users.SetSMSJobsAvailable(ctx, userID, available); err != nil {
+		return err
+	}
+	if !available {
+		s.refreshCachedUsers(ctx, u)
+	}
+	return nil
+}
+
 // SweepExpiredPremium 清理到期会员（store 把过期行清 NULL）并失效用户缓存，
 // 返回清理后的用户，供 RPC 层向本人在线 session 推 updateUser。premium 下发
 // 正确性由读取路径即时派生保证，这里只做收尾与通知。

@@ -785,7 +785,8 @@ type fakeUsersService struct {
 	verifiedCalls   int
 	serviceAccounts map[int64]bool
 	// factcheckers — флаг фактчекера (раунд 64) для админ-переключателя.
-	factcheckers map[int64]bool
+	factcheckers     map[int64]bool
+	smsjobsAvailable map[int64]bool
 }
 
 func (f *fakeUsersService) AdminUser(_ context.Context, userID int64) (domain.User, bool, error) {
@@ -887,6 +888,29 @@ func (f *fakeUsersService) SetFactchecker(_ context.Context, userID int64, factc
 	return nil
 }
 
+// SMSJobsAvailable читает флаг участия в peer-to-peer login program
+// (раунд 65, миграция 0216) — паритет с app/users Service.
+func (f *fakeUsersService) SMSJobsAvailable(_ context.Context, userID int64) (bool, error) {
+	_, ok := f.users[userID]
+	if !ok {
+		return false, domain.ErrUserNotFound
+	}
+	return f.smsjobsAvailable[userID], nil
+}
+
+// SetSMSJobsAvailable выставляет/снимает флаг участия в peer-to-peer login program.
+func (f *fakeUsersService) SetSMSJobsAvailable(_ context.Context, userID int64, available bool) error {
+	_, ok := f.users[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	if f.smsjobsAvailable == nil {
+		f.smsjobsAvailable = make(map[int64]bool)
+	}
+	f.smsjobsAvailable[userID] = available
+	return nil
+}
+
 func (f *fakeUsersService) UpdateUsername(_ context.Context, userID int64, username string) (domain.User, error) {
 	u, ok := f.users[userID]
 	if !ok {
@@ -946,14 +970,14 @@ func (f *fakeUsersService) SetPhone(_ context.Context, userID int64, phone strin
 }
 
 type fakeStarsService struct {
-	balances    map[int64]domain.StarsBalance
-	creditCalls int
-	lastUserID  int64
-	lastAmount  int64
-	lastReason  domain.StarsTransactionReason
-	lastPeer    domain.Peer
-	lastTitle   string
-	lastDesc    string
+	balances          map[int64]domain.StarsBalance
+	creditCalls       int
+	lastUserID        int64
+	lastAmount        int64
+	lastReason        domain.StarsTransactionReason
+	lastPeer          domain.Peer
+	lastTitle         string
+	lastDesc          string
 	lastTransactionID string
 }
 

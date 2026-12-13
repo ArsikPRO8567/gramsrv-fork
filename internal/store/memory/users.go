@@ -19,6 +19,9 @@ type UserStore struct {
 	// factcheckers — флаг factchecker (миграция 0214, раунд 64);
 	// отсутствие записи = false, как у postgres.
 	factcheckers map[int64]bool
+	// smsjobsAvailable — флаг участия в peer-to-peer login program
+	// (миграция 0216, раунд 65); отсутствие записи = false, как у postgres.
+	smsjobsAvailable map[int64]bool
 }
 
 // NewUserStore 创建内存 UserStore。内置系统账号
@@ -407,6 +410,33 @@ func (s *UserStore) SetFactchecker(_ context.Context, userID int64, factchecker 
 		s.factcheckers = make(map[int64]bool)
 	}
 	s.factcheckers[userID] = factchecker
+	return nil
+}
+
+// SMSJobsAvailable читает флаг участия в peer-to-peer login program
+// (миграция 0216, раунд 65). Отсутствие записи = false, как у postgres.
+func (s *UserStore) SMSJobsAvailable(_ context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.smsjobsAvailable[userID], nil
+}
+
+// SetSMSJobsAvailable выставляет/снимает флаг участия в peer-to-peer login
+// program. Неизвестный или удалённый id = domain.ErrUserNotFound.
+func (s *UserStore) SetSMSJobsAvailable(_ context.Context, userID int64, available bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.byID[userID]
+	if !ok || u.Deleted {
+		return domain.ErrUserNotFound
+	}
+	if s.smsjobsAvailable == nil {
+		s.smsjobsAvailable = make(map[int64]bool)
+	}
+	s.smsjobsAvailable[userID] = available
 	return nil
 }
 

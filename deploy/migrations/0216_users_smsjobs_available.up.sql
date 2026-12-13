@@ -1,0 +1,19 @@
+-- Раунд 65: флаг smsjobs_available в таблице users.
+--
+-- Peer-to-peer login program
+-- (https://corefork.telegram.org/methods#working-with-sms-jobs):
+-- участники программы с номера своего телефона отправляют коды
+-- подтверждения другим пользователям (smsJob#e6a1eeb8) и за заполнение
+-- счётчика отправленных смс получают премиум-подписку гифткодом.
+--
+-- Флаг открывает участие в программе: smsjobs.isEligibleToJoin отвечает
+-- smsjobs.eligibleToJoin, smsjobs.join включает участие; без флага —
+-- NOT_ELIGIBLE (403/400). Механика работает без реальной сим-карты:
+-- задания создаются при выдаче кода подтверждения (auth.sendCode), счётчик
+-- заполняется завершением заданий (smsjobs.finishJob) и командой
+-- сервисных аккаунтов /smsjob add.
+--
+-- Флаг по умолчанию false; выставляется оператором через админ-API
+-- (POST /v1/accounts/set-smsjobs) и кнопкой в админке (настройки
+-- аккаунта/бота) — по образцу флага factchecker (миграция 0214).
+ALTER TABLE public.users ADD COLUMN smsjobs_available boolean NOT NULL DEFAULT false;

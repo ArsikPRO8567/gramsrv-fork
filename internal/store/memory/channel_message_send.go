@@ -169,6 +169,24 @@ func (s *ChannelStore) SendChannelMessage(_ context.Context, req domain.SendChan
 		Pts:               pts,
 	}
 	msg.Replies = s.channelMessageRepliesLocked(req.UserID, req.ChannelID, msg)
+	// Раунд 65: факт-чек, переносимый с исходного поста при пересылке
+	// с автором — копия хранится в factChecks, проекция сообщения
+	// содержит факт-чек сразу.
+	if req.FactCheck != nil {
+		if s.factChecks == nil {
+			s.factChecks = make(map[int64]map[int]*domain.MessageFactCheck)
+		}
+		if s.factChecks[req.ChannelID] == nil {
+			s.factChecks[req.ChannelID] = make(map[int]*domain.MessageFactCheck)
+		}
+		s.factChecks[req.ChannelID][msgID] = &domain.MessageFactCheck{
+			Country:  req.FactCheck.Country,
+			Text:     req.FactCheck.Text,
+			Entities: append([]domain.MessageEntity(nil), req.FactCheck.Entities...),
+			Hash:     domain.FactCheckHash(req.FactCheck.Country, req.FactCheck.Text),
+		}
+		msg.FactCheck = s.factCheckLocked(req.ChannelID, msgID)
+	}
 	var sendSnapshot []byte
 	if req.RandomID != 0 {
 		sendSnapshot, err = store.EncodeChannelSendSnapshot(msg)

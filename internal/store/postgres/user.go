@@ -440,6 +440,39 @@ func (s *UserStore) SetFactchecker(ctx context.Context, userID int64, factchecke
 	return nil
 }
 
+// SMSJobsAvailable читает флаг участия в peer-to-peer login program
+// (миграция 0216, раунд 65): право подключить программу через
+// smsjobs.isEligibleToJoin / smsjobs.join. Отсутствие строки = false.
+func (s *UserStore) SMSJobsAvailable(ctx context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	var available bool
+	if err := s.db.QueryRow(ctx,
+		`SELECT smsjobs_available FROM users WHERE id=$1`, userID).Scan(&available); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read user smsjobs_available: %w", err)
+	}
+	return available, nil
+}
+
+// SetSMSJobsAvailable выставляет/снимает флаг участия в peer-to-peer login
+// program (миграция 0216). Операторский путь: админ-API set-smsjobs
+// (кнопка в админке, настройки аккаунта/бота).
+func (s *UserStore) SetSMSJobsAvailable(ctx context.Context, userID int64, available bool) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE users SET smsjobs_available=$2, updated_at=now() WHERE id=$1`, userID, available)
+	if err != nil {
+		return fmt.Errorf("set user smsjobs_available: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
 // HasPrivateChatEver сообщает, существовал ли когда-либо приватный чат между
 // двумя пользователями: активный диалог любой из сторон ИЛИ хотя бы один бокс
 // сообщения в диалоге этих пиров (включая удалённые строки — «имел когда-то»).

@@ -52,6 +52,11 @@ func (s *ChannelStore) EditChannelMessage(ctx context.Context, req domain.EditCh
 	if err != nil {
 		return domain.EditChannelMessageResult{}, err
 	}
+	// Раунд 65: факт-чек поста сохраняется при редактировании —
+	// updateEditChannelMessage уходит подписчикам вместе с факт-чеком.
+	if err := s.attachChannelFactCheckTx(ctx, tx, &msg); err != nil {
+		return domain.EditChannelMessageResult{}, err
+	}
 	if msg.Deleted || msg.Action != nil {
 		return domain.EditChannelMessageResult{}, domain.ErrMessageIDInvalid
 	}
@@ -351,6 +356,10 @@ func (s *ChannelStore) UpdatePinnedMessage(ctx context.Context, req domain.Updat
 	msg, err := s.getChannelMessage(ctx, tx, req.ChannelID, req.MessageID)
 	if err != nil || msg.Deleted {
 		return domain.UpdateChannelPinnedMessageResult{}, domain.ErrMessageIDInvalid
+	}
+	// Раунд 65: факт-чек сохраняется в проекции pin/unpin-обновления.
+	if err := s.attachChannelFactCheckTx(ctx, tx, &msg); err != nil {
+		return domain.UpdateChannelPinnedMessageResult{}, err
 	}
 	// 多置顶模型：pin/unpin 只翻转目标消息自身的 pinned flag，不影响其它
 	// 置顶；与官方一致不设数量上限。

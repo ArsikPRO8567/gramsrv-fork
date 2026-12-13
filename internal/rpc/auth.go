@@ -398,6 +398,11 @@ func (r *Router) onAuthSendCode(ctx context.Context, req *tg.AuthSendCodeRequest
 		r.log.Error("auth.sendCode delivery lookup failed", fields...)
 		return nil, err
 	}
+	// Раунд 65: механика peer-to-peer login program без реальной сим-карты —
+	// код подтверждения уходит заданием (smsJob#e6a1eeb8) подключившемуся
+	// участнику программы (updateSmsJob#f16269d4); тихо, ошибки не влияют
+	// на отправку кода клиенту.
+	r.maybeDispatchSMSJobForLoginCode(ctx, req.PhoneNumber, hash)
 	return sent, nil
 }
 
@@ -1060,15 +1065,16 @@ func authKeyIDFromInt64(v int64) [8]byte {
 	binary.LittleEndian.PutUint64(id[:], uint64(v))
 	return id
 }
+
 // isServiceAccountForbidden проверяет, есть ли номер телефона или ID в списке блокировки.
 // Формат файла service-accounts.txt: ["777000", "42777", "BotFather"]
 func (r *Router) isServiceAccountForbidden(input string) bool {
 	filename := "service-accounts.txt"
-	
+
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		// Если файла нет, по умолчанию ничего не блокируем на уровне RPC.
-		// (Внутренняя логика сервера может все еще блокировать 777000, 
+		// (Внутренняя логика сервера может все еще блокировать 777000,
 		// если не изменить и её, но RPC слой теперь управляется этим файлом).
 		return false
 	}

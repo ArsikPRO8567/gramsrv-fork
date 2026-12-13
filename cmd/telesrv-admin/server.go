@@ -126,6 +126,9 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/set-channel-flags", s.requireAuthAPI(http.HandlerFunc(s.handleSetChannelFlagsAPI)))
 	mux.Handle("POST /api/actions/set-support", s.requireAuthAPI(http.HandlerFunc(s.handleSetSupportAPI)))
 	mux.Handle("POST /api/actions/set-factchecker", s.requireAuthAPI(http.HandlerFunc(s.handleSetFactcheckerAPI)))
+	// Раунд 65: флаг участия в peer-to-peer login program (миграция 0216)
+	// — кнопка в админке (настройки аккаунта/бота).
+	mux.Handle("POST /api/actions/set-smsjobs", s.requireAuthAPI(http.HandlerFunc(s.handleSetSMSJobsAvailableAPI)))
 	mux.Handle("POST /api/actions/set-account-username", s.requireAuthAPI(http.HandlerFunc(s.handleSetUsernameAPI)))
 	mux.Handle("POST /api/actions/set-account-profile", s.requireAuthAPI(http.HandlerFunc(s.handleSetProfileAPI)))
 	mux.Handle("POST /api/actions/set-account-phone", s.requireAuthAPI(http.HandlerFunc(s.handleSetPhoneAPI)))
@@ -1731,6 +1734,33 @@ type setFactcheckerAPIRequest struct {
 	Confirm     bool   `json:"confirm"`
 	UserID      int64  `json:"user_id"`
 	Factchecker bool   `json:"factchecker"`
+}
+
+// setSMSJobsAvailableAPIRequest — раунд 65: флаг участия в peer-to-peer
+// login program (миграция 0216, users.smsjobs_available).
+type setSMSJobsAvailableAPIRequest struct {
+	CommandID string `json:"command_id"`
+	Reason    string `json:"reason"`
+	Confirm   bool   `json:"confirm"`
+	UserID    int64  `json:"user_id"`
+	SMSJobs   bool   `json:"smsjobs"`
+}
+
+// handleSetSMSJobsAvailableAPI — раунд 65: переключение флага участия в
+// peer-to-peer login program через админ-API /v1/accounts/set-smsjobs.
+// Флаг открывает подключение к программе (smsjobs.isEligibleToJoin / smsjobs.join).
+func (s *server) handleSetSMSJobsAvailableAPI(w http.ResponseWriter, r *http.Request) {
+	var body setSMSJobsAvailableAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.SetSMSJobsAvailableRequest{
+		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-smsjobs"),
+		UserID:      body.UserID,
+		SMSJobs:     body.SMSJobs,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/set-smsjobs", req)
+	writeCommandResultAPI(w, result, err)
 }
 
 // handleSetFactcheckerAPI — раунд 64: переключение флага factchecker

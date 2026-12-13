@@ -85,6 +85,8 @@ export type AccountDetail = {
   Support: boolean;
   // Раунд 64 (миграция 0214): флаг фактчекера — право управления факт-чеками.
   Factchecker: boolean;
+  // Раунд 65 (миграция 0216): флаг участия в peer-to-peer login program.
+  SMSJobsAvailable: boolean;
   Bot: boolean;
   LoginEmail: string;
   StarsBalance: number;
@@ -243,6 +245,8 @@ export type BotDetail = {
   // Раунд 64 (миграция 0214): флаг фактчекера; для управления факт-чеками
   // боту дополнительно нужен флаг service_account.
   Factchecker: boolean;
+  // Раунд 65 (миграция 0216): флаг участия бота в peer-to-peer login program.
+  SMSJobsAvailable: boolean;
   AuditLogs: AuditLogRow[];
 };
 

@@ -1630,7 +1630,11 @@ type SendChannelMessageRequest struct {
 	NoForwards bool
 	ReplyTo    *MessageReply
 	Forward    *MessageForward
-	ViaBotID   int64
+	// FactCheck — раунд 65: факт-чек, переносимый с исходного поста канала
+	// при пересылке С автором (forward без drop_author). nil = не копировать:
+	// прямая отправка и пересылка от своего имени факт-чек не переносят.
+	FactCheck *MessageFactCheck
+	ViaBotID  int64
 	// GroupedID 相册分组 id（sendMultiMedia 同组共享非零值，非相册恒 0）。
 	GroupedID   int64
 	ReplyMarkup *MessageReplyMarkup
