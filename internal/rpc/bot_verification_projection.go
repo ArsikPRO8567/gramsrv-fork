@@ -116,6 +116,15 @@ func (r *Router) applyBotVerificationIconsToPeerObjects(ctx context.Context, use
                 return
         }
         byPeer := r.botVerificationMap(ctx, peers)
+        // Раунд 69: заморозочные значки ниже пишутся в byPeer напрямую, а
+        // botVerificationMap возвращает nil, когда ни у одного пира нет
+        // реальной метки верификации (PeerVerification не нашёл ничего).
+        // Запись в nil map паниковала («assignment to entry in nil map»)
+        // при открытии профиля замороженного аккаунта — users.getFullUser
+        // падал и ронял весь процесс. Инициализируем карту заранее.
+        if byPeer == nil {
+                byPeer = make(map[domain.Peer]domain.CustomVerification)
+        }
         // Раунд 68: значок заморозки замещает реальные метки замороженных
         // пользователей (одна метка на пира — официальная семантика).
         frozenBadges := make(map[int64]domain.CustomVerification)
@@ -167,6 +176,13 @@ func (r *Router) applyBotVerificationIconsToPeerObjects(ctx context.Context, use
         }
 }
 
+// FreezeBadgeDescription (раунд 69) — подпись, которую официальный клиент
+// показывает рядом со значком заморозки: botVerification#f93cd45c несёт
+// description, отображаемый рядом со значком в профиле. Добавляется
+// автоматически к каждой заморозочной метке — отдельной настройки нет,
+// видимость по-прежнему управляет только show_badge заморозки.
+const FreezeBadgeDescription = "This account is frozen."
+
 // freezeBadgeOverride (раунд 68) — значок заморозки аккаунта: официальный
 // сервер помечает замороженный аккаунт кастомной верификацией от имени
 // 777000 (клиент рисует значок слева от «Удаленный аккаунт»). Пока аккаунт
@@ -174,6 +190,9 @@ func (r *Router) applyBotVerificationIconsToPeerObjects(ctx context.Context, use
 // верификацию (у пира один bot_verification_icon); при разморозке прежняя
 // верификация от другого бота возвращается сама — заморозка ничего не
 // удаляла, она только подменяла проекцию.
+//
+// Раунд 69: метка несёт подпись FreezeBadgeDescription — клиент рисует её
+// рядом со значком (botVerification.description в userFull).
 //
 // Условия: peer — пользователь, AccountFreeze-зависимость доступна, заморозка
 // активна с show_badge=true, FreezeBadgeDocumentID > 0 (иначе значок не
@@ -193,6 +212,7 @@ func (r *Router) freezeBadgeOverride(ctx context.Context, peer domain.Peer) (dom
                 VerifierBotID:  domain.OfficialSystemUserID,
                 Peer:           peer,
                 IconDocumentID: r.cfg.FreezeBadgeDocumentID,
+                Description:    FreezeBadgeDescription,
         }, true
 }
 
@@ -232,6 +252,7 @@ func (r *Router) freezeBadgeOverrides(ctx context.Context, userIDs []int64) map[
                         VerifierBotID:  domain.OfficialSystemUserID,
                         Peer:           domain.Peer{Type: domain.PeerTypeUser, ID: id},
                         IconDocumentID: r.cfg.FreezeBadgeDocumentID,
+                        Description:    FreezeBadgeDescription,
                 }
         }
         return out
@@ -341,7 +362,10 @@ func (r *Router) peerBotVerification(ctx context.Context, peer domain.Peer) (tg.
 // TTL. The payload is viewer-independent by construction: a badge granted by a
 // verifier is a property of the peer, not of who is looking.
 func (r *Router) applyBotVerificationToUserFull(ctx context.Context, userID int64, full *tg.UserFull) {
-        if r.deps.BotVerifications == nil || full == nil || userID <= 0 {
+        // Раунд 69: заморозочный значок с подписью обязан работать и без
+        // третьих верификаций — ранний выход только когда обе зависимости
+        // пусты (peerBotVerification сам разбирает nil BotVerifications).
+        if (r.deps.BotVerifications == nil && r.deps.AccountFreeze == nil) || full == nil || userID <= 0 {
                 return
         }
         full.Flags2.Unset(12)
