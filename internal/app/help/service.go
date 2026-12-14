@@ -117,6 +117,14 @@ type AccountFreezeProvider interface {
         AccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error)
 }
 
+// FreezeAppealPeersProvider (раунд 68) — optional: белый список аккаунтов,
+// которым замороженный пользователь может писать (спам-бот апелляции).
+// Реализует admin service FreezeAllowedPeers; публикуется замороженному
+// аккаунту в appConfig под ключом freeze_allowed_peer_ids.
+type FreezeAppealPeersProvider interface {
+        FreezeAllowedPeers(ctx context.Context, userID int64) ([]int64, error)
+}
+
 // FactcheckerProvider — раунд 64: чтение флага factchecker для
 // per-аккаунтного appConfig.can_edit_factcheck (право управления факт-чеками
 // постов каналов; bots gating внутри CanEditFactChecks).
@@ -350,7 +358,7 @@ func (s *Service) accountAppConfig(ctx context.Context, userID int64, base domai
                 return domain.AppConfig{}, fmt.Errorf("decode base app config: %w", err)
         }
         changed := false
-        for _, key := range []string{"freeze_since_date", "freeze_until_date", "freeze_appeal_url", "can_edit_factcheck"} {
+        for _, key := range []string{"freeze_since_date", "freeze_until_date", "freeze_appeal_url", "freeze_allowed_peer_ids", "can_edit_factcheck"} {
                 if _, exists := values[key]; exists {
                         delete(values, key)
                         changed = true
@@ -368,6 +376,17 @@ func (s *Service) accountAppConfig(ctx context.Context, userID int64, base domai
                                 appeal, _ := json.Marshal(freeze.AppealURL)
                                 values["freeze_appeal_url"] = appeal
                                 changed = true
+                                // Раунд 68: список аккаунтов, которым замороженный
+                                // может писать (спам-бот апелляции). Клинент
+                                // показывает их как доступные при заморозке.
+                                if peers, ok := s.accountFreeze.(FreezeAppealPeersProvider); ok {
+                                        allowed, err := peers.FreezeAllowedPeers(ctx, userID)
+                                        if err != nil {
+                                                return domain.AppConfig{}, fmt.Errorf("load freeze appeal peers: %w", err)
+                                        }
+                                        encoded, _ := json.Marshal(allowed)
+                                        values["freeze_allowed_peer_ids"] = encoded
+                                }
                         }
                 }
                 // Раунд 64: can_edit_factcheck — per-аккаунтный гейт клиентского

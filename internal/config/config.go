@@ -481,6 +481,21 @@ type Config struct {
         // остаток до цели.
         SMSJobsDailyLimit int
 
+        // Раунд 68: механика заморозки аккаунтов.
+        // FreezeBadgeDocumentID — document id custom-эмодзи значка заморозки
+        // (кастомная верификация от имени 777000: user.bot_verification_icon /
+        // userFull.bot_verification). Эмодзи — снежинка из совместимого снимка
+        // эмодзи/стикеров. Параметр .env TELESRV_FREEZE_BADGE_DOCUMENT_ID;
+        // если не указан — 5431895003821513760.
+        FreezeBadgeDocumentID int64
+        // FreezeAllowedPeerIDs — белый список аккаунтов, которым замороженный
+        // пользователь может писать (спам-бот апелляции и т.п.). 777000
+        // добавляется всегда; сервисные и support-аккаунты разрешаются
+        // динамически. .env TELESRV_FREEZE_ALLOWED_PEER_IDS (через запятую);
+        // публикуется замороженному через help.getAppConfig
+        // (freeze_allowed_peer_ids). Пусто — только 777000.
+        FreezeAllowedPeerIDs []int64
+
         // RatingEnabled controls the local admin-only composite account rating.
         // Disabled keeps every local projection empty and refuses rating writes; no
         // client-facing Telegram field changes in either mode.
@@ -1020,6 +1035,11 @@ func Load() (Config, error) {
                 SMSJobsRequiredSMS:  envIntOr("TELESRV_SMSJOBS_REQUIRED_SMS", 10),
                 SMSJobsRewardMonths: envIntOr("TELESRV_SMSJOBS_REWARD_MONTHS", 3),
                 SMSJobsDailyLimit:   envIntOr("TELESRV_SMSJOBS_DAILY_LIMIT", 0),
+
+                // Раунд 68: значок заморозки (custom-эмодзи от 777000) и белый
+                // список аккаунтов для апелляции замороженного аккаунта.
+                FreezeBadgeDocumentID: envInt64Or("TELESRV_FREEZE_BADGE_DOCUMENT_ID", 5431895003821513760),
+                FreezeAllowedPeerIDs:  fileEnv.envInt64ListOr("TELESRV_FREEZE_ALLOWED_PEER_IDS"),
 
                 RatingEnabled:           envBoolOr("TELESRV_RATING_ENABLED", true),
                 RatingPendingDelay:      envDurationOr("TELESRV_RATING_PENDING_DELAY", 24*time.Hour),
@@ -1940,6 +1960,30 @@ func (e envSource) envInt64Or(key string, def int64) int64 {
                 }
         }
         return def
+}
+
+// envInt64ListOr (раунд 68) — список int64 через запятую
+// (TELESRV_FREEZE_ALLOWED_PEER_IDS). Пустое значение или мусорные элементы
+// пропускаются; полностью пустой список = дефолт «только 777000».
+func (e envSource) envInt64ListOr(key string) []int64 {
+        raw := strings.TrimSpace(e.envOr(key, ""))
+        if raw == "" {
+                return nil
+        }
+        parts := strings.Split(raw, ",")
+        out := make([]int64, 0, len(parts))
+        for _, part := range parts {
+                part = strings.TrimSpace(part)
+                if part == "" {
+                        continue
+                }
+                n, err := strconv.ParseInt(part, 10, 64)
+                if err != nil || n <= 0 {
+                        continue
+                }
+                out = append(out, n)
+        }
+        return out
 }
 
 func (e envSource) envFloatOr(key string, def float64) float64 {

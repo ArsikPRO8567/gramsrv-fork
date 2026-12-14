@@ -11,10 +11,18 @@ import (
 )
 
 func TestTgUserEncodesFrozenRestriction(t *testing.T) {
+	// Раунд 68: заморозка больше не публикует restrictionReason
+	// («This account is frozen.») — аккаунт выглядит удалённым, а значок
+	// идёт через bot_verification. Общий механизм restrictionReason
+	// остаётся для moderator-ограничений и покрывается литералом.
 	user := tgUser(domain.User{
-		ID:                 1001,
-		FirstName:          "Frozen",
-		RestrictionReasons: domain.AccountFrozenRestrictionReasons(),
+		ID:        1001,
+		FirstName: "Frozen",
+		RestrictionReasons: []domain.UserRestrictionReason{{
+			Platform: "all",
+			Reason:   "frozen",
+			Text:     "This account is frozen.",
+		}},
 	})
 	if !user.Restricted {
 		t.Fatal("tg user restricted=false, want true")

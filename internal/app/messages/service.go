@@ -31,6 +31,15 @@ type SendPermissionChecker interface {
         CanSendMessages(ctx context.Context, userID int64) error
 }
 
+// FrozenAppealSendChecker (раунд 68) — optional, target-aware расширение
+// SendPermissionChecker: замороженный отправитель может писать в белый
+// список апелляции (777000/спам-бот из .env/сервисные и support-аккаунты).
+// Реализует admin service CanSendMessagesTo; отправителю без заморозки
+// метод отвечает nil, поэтому вызов безопасен для всех.
+type FrozenAppealSendChecker interface {
+        CanSendMessagesTo(ctx context.Context, senderUserID, targetUserID int64) error
+}
+
 // BotResponder 响应投递给服务端内置 bot（BotFather）的私聊消息。
 // 实现方在用户消息已成功入库后被同步调用；回复失败只能记日志，
 // 绝不允许影响用户消息发送结果。
@@ -134,7 +143,9 @@ func (s *Service) SendPrivateText(ctx context.Context, userID int64, req domain.
                         req.IdempotencyPreflighted = true
                 }
         }
-        if err := s.ensureCanSend(ctx, req.SenderUserID); err != nil {
+        // Раунд 68: target-aware гейт — замороженный отправитель может
+        // писать в белый список апелляции (спам-бот), остальное запрещено.
+        if err := s.ensureCanSendTo(ctx, req.SenderUserID, req.RecipientUserID); err != nil {
                 return domain.SendPrivateTextResult{}, err
         }
         automation, automationOK := s.prepareBusinessAutomation(ctx, req)
@@ -193,6 +204,21 @@ func (s *Service) ensureCanSend(ctx context.Context, userID int64) error {
                 return nil
         }
         return s.sendGate.CanSendMessages(ctx, userID)
+}
+
+// ensureCanSendTo — target-aware вариант (раунд 68): приватная отправка
+// замороженного аккаунта проверяется вместе с получателем. Гейт без
+// CanSendMessagesTo (обычный CanSendMessages) продолжает полностью
+// блокировать отправку замороженного аккаунта — белый список апелляции
+// тогда просто недоступен, регрессии нет.
+func (s *Service) ensureCanSendTo(ctx context.Context, senderUserID, targetUserID int64) error {
+        if s == nil || s.sendGate == nil || senderUserID == 0 {
+                return nil
+        }
+        if target, ok := s.sendGate.(FrozenAppealSendChecker); ok {
+                return target.CanSendMessagesTo(ctx, senderUserID, targetUserID)
+        }
+        return s.sendGate.CanSendMessages(ctx, senderUserID)
 }
 
 // SetChatTheme updates the shared private-chat theme and records the timeline service message.

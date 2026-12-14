@@ -585,6 +585,45 @@ func (s *Service) SetFactchecker(ctx context.Context, userID int64, factchecker 
 	return nil
 }
 
+// PhoneNumberBanned читает флаг phone_number_banned (миграция 0219, раунд 68):
+// вход по номеру телефона заблокирован (заморозка с «заблокировать логин»).
+func (s *Service) PhoneNumberBanned(ctx context.Context, userID int64) (bool, error) {
+	if userID == 0 {
+		return false, ErrNotAuthorized
+	}
+	return s.users.PhoneNumberBanned(ctx, userID)
+}
+
+// PhoneNumberBannedByPhone — проверка блокировки входа по номеру для
+// auth-пути (rpc auth.sendCode до авторизации; раунд 68). Неизвестный
+// номер = false.
+func (s *Service) PhoneNumberBannedByPhone(ctx context.Context, phone string) (bool, error) {
+	return s.users.PhoneNumberBannedByPhone(ctx, phone)
+}
+
+// SetPhoneNumberBanned выставляет/снимает блокировку входа по номеру
+// (раунд 68): операторский путь заморозки/разморозки в админ-сервисе.
+// После записи сбрасывается кэш базовой проекции — как у SetFactchecker.
+func (s *Service) SetPhoneNumberBanned(ctx context.Context, userID int64, banned bool) error {
+	if userID == 0 {
+		return ErrNotAuthorized
+	}
+	u, found, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return domain.ErrUserNotFound
+	}
+	if err := s.users.SetPhoneNumberBanned(ctx, userID, banned); err != nil {
+		return err
+	}
+	if !banned {
+		s.refreshCachedUsers(ctx, u)
+	}
+	return nil
+}
+
 // SMSJobsAvailable читает флаг участия в peer-to-peer login program
 // (миграция 0216, раунд 65): право подключить программу через
 // smsjobs.isEligibleToJoin / smsjobs.join.

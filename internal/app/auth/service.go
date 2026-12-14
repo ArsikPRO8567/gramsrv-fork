@@ -39,6 +39,12 @@ var (
 	// ErrLoginCodeDeliveryFailed 表示 durable 投递未成功。SendCode/ResendCode
 	// 必须同时撤销刚写入的 CodeStore hash，防止客户拿到无法送达的码。
 	ErrLoginCodeDeliveryFailed = errors.New("login code durable delivery failed")
+	// ErrPhoneNumberBanned (раунд 68, миграция 0219): номер телефона
+	// заблокирован для входа (users.phone_number_banned; заморозка с
+	// настройкой «заблокировать логин»). Официальный ответ —
+	// PHONE_NUMBER_BANNED; при разморозке флаг снимается и вход
+	// восстанавливается. rpc-слой мапит ошибку в tgerr.
+	ErrPhoneNumberBanned = errors.New("phone number banned")
 	// ErrPhoneNumberInvalid 表示手机号为空或非纯数字/长度越界。
 	// 0090 把 users.phone 唯一约束改为忽略空串的部分索引（bot 行 phone=''），
 	// 因此 phone 校验必须前移到 auth 入口，否则 sendCode/signUp 可无限铸造
@@ -333,6 +339,9 @@ func (s *Service) SendCode(ctx context.Context, phone string) (string, error) {
 	if systemLoginPhoneForbidden(phone) {
 		return "", ErrSystemUserLoginForbidden
 	}
+	if err := s.ensurePhoneLoginAllowed(ctx, phone); err != nil {
+		return "", err
+	}
 	existing, found, err := s.currentPhoneOwner(ctx, phone)
 	if err != nil {
 		return "", fmt.Errorf("lookup login-code recipient: %w", err)
@@ -357,6 +366,34 @@ func (s *Service) SendCode(ctx context.Context, phone string) (string, error) {
 		}
 	}
 	return s.createPhoneCode(ctx, phone, issuedUserID)
+}
+
+// phoneNumberBanStore (раунд 68) — optional store-интерфейс проверки
+// блокировки входа по номеру (postgres/memory UserStore).
+type phoneNumberBanStore interface {
+	PhoneNumberBannedByPhone(ctx context.Context, phone string) (bool, error)
+}
+
+// ensurePhoneLoginAllowed (раунд 68): заморозка с настройкой «заблокировать
+// логин» запрещает и выдачу кода (auth.sendCode), и завершение входа с уже
+// выданным hash'ем (finishSignIn) — старый код не должен пробивать блок.
+// Store без интерфейса трактуется как «проверка недоступна» (false).
+func (s *Service) ensurePhoneLoginAllowed(ctx context.Context, phone string) error {
+	if s == nil || s.users == nil {
+		return nil
+	}
+	bans, ok := s.users.(phoneNumberBanStore)
+	if !ok {
+		return nil
+	}
+	banned, err := bans.PhoneNumberBannedByPhone(ctx, phone)
+	if err != nil {
+		return err
+	}
+	if banned {
+		return ErrPhoneNumberBanned
+	}
+	return nil
 }
 
 func (s *Service) currentPhoneOwner(ctx context.Context, phone string) (domain.User, bool, error) {
@@ -1040,6 +1077,11 @@ func (s *Service) verifyLoginCode(ctx context.Context, phone, phoneCodeHash, cod
 func (s *Service) finishSignIn(ctx context.Context, auth domain.Authorization, existing domain.User) (domain.User, domain.Message, bool, error) {
 	if systemUserLoginForbidden(existing) {
 		return domain.User{}, domain.Message{}, false, ErrSystemUserLoginForbidden
+	}
+	// Раунд 68: номер заблокирован заморозкой — вход не завершается даже с
+	// корректным кодом, выданным до заморозки.
+	if err := s.ensurePhoneLoginAllowed(ctx, existing.Phone); err != nil {
+		return domain.User{}, domain.Message{}, false, err
 	}
 	// 开启两步验证的账号：把授权标记为 password_pending 再写入，业务鉴权据此拒绝该 auth_key，
 	// 直到 auth.checkPassword 通过。绝不能先以完全授权写入再返回 SESSION_PASSWORD_NEEDED，

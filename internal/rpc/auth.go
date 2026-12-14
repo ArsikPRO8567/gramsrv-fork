@@ -374,11 +374,19 @@ func (r *Router) onAuthSendCode(ctx context.Context, req *tg.AuthSendCodeRequest
 	if r.isServiceAccountForbidden(req.PhoneNumber) {
 		return nil, phoneNumberInvalidErr()
 	}
+	// Раунд 68: номер заблокирован заморозкой («заблокировать логин») —
+	// PHONE_NUMBER_BANNED вместо выдачи кода.
+	if banned, err := r.phoneNumberBanned(ctx, req.PhoneNumber); err == nil && banned {
+		return nil, phoneNumberBannedErr()
+	}
 	r.rememberClientAPIID(ctx, req.APIID)
 	hash, err := r.deps.Auth.SendCode(ctx, req.PhoneNumber)
 	if err != nil {
 		if errors.Is(err, auth.ErrPhoneNumberInvalid) {
 			return nil, phoneNumberInvalidErr()
+		}
+		if errors.Is(err, auth.ErrPhoneNumberBanned) {
+			return nil, phoneNumberBannedErr()
 		}
 		// The public MTProto error intentionally stays opaque, but operators need
 		// the wrapped store/provider cause to repair an update-related failure.
@@ -1091,4 +1099,21 @@ func (r *Router) isServiceAccountForbidden(input string) bool {
 		}
 	}
 	return false
+}
+
+// phoneNumberBanned (раунд 68) — проверка users.phone_number_banned по
+// номеру до выдачи кода входа (auth.sendCode). Store без интерфейса
+// трактуется как «проверка недоступна» (false): заморозка без блокировки
+// логина и старые схемы ведут себя как раньше.
+func (r *Router) phoneNumberBanned(ctx context.Context, phone string) (bool, error) {
+	if r == nil || phone == "" {
+		return false, nil
+	}
+	phoneStore, ok := r.deps.Users.(interface {
+		PhoneNumberBannedByPhone(ctx context.Context, phone string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return phoneStore.PhoneNumberBannedByPhone(ctx, phone)
 }

@@ -51,6 +51,13 @@ var (
 
 // Config 是 Router 所需的服务端信息。
 type Config struct {
+	// FreezeBadgeDocumentID (раунд 68) — document id custom-эмодзи значка
+	// заморозки (кастомная верификация от имени 777000):
+	// user.bot_verification_icon / userFull.bot_verification. Из .env
+	// TELESRV_FREEZE_BADGE_DOCUMENT_ID (дефолт 5431895003821513760 —
+	// снежинка); 0 = значок не рисуется. Показывается только при
+	// account_restrictions.show_badge=true заморозки.
+	FreezeBadgeDocumentID int64
 	DC                  int
 	DefaultCountryCode  string // help.getNearestDc 返回的 ISO 3166-1 alpha-2 国家码。
 	IP                  string // 对外公布的 DC IP（写入 DCOptions）

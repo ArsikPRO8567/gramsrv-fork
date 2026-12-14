@@ -29,17 +29,31 @@ type AdminCommand struct {
 // AccountFreeze is the durable account-level read-only state advertised to
 // Telegram clients through help.getAppConfig. Until is the appeal/deletion
 // deadline; reaching it does not silently unfreeze the account.
+//
+// Раунд 68: расширенные параметры заморозки.
+//   - ResetSessions: при заморозке terminating'ся все сессии аккаунта
+//     (authorizations). При разморозке не восстанавливаются — вход заново.
+//   - BlockPhoneLogin: при заморозке номер телефона блокируется для входа
+//     (users.phone_number_banned, PHONE_NUMBER_BANNED); при разморозке
+//     флаг снимается — возможность войти в аккаунт возвращается.
+//   - ShowBadge: отображать ли значок заморозки (кастомная верификация от
+//     имени 777000). Аккаунт при заморозке для всех выглядит как
+//     «Deleted Account» независимо от этого флага; флаг управляет только
+//     значком. Дефолт — true (официальное поведение).
 type AccountFreeze struct {
-	UserID    int64
-	Frozen    bool
-	Version   int64
-	Since     time.Time
-	Until     time.Time
-	AppealURL string
-	Reason    string
-	Actor     string
-	CommandID string
-	UpdatedAt time.Time
+	UserID          int64
+	Frozen          bool
+	ResetSessions   bool
+	BlockPhoneLogin bool
+	ShowBadge       bool
+	Version         int64
+	Since           time.Time
+	Until           time.Time
+	AppealURL       string
+	Reason          string
+	Actor           string
+	CommandID       string
+	UpdatedAt       time.Time
 }
 
 // AccountFreezeNotification is a durable, coalesced online refresh for one

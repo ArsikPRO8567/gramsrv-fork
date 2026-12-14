@@ -45,6 +45,9 @@ export type RestrictionRow = {
   Actor: string;
   CommandID: string;
   UpdatedAt: string;
+  ResetSessions: boolean;
+  BlockPhoneLogin: boolean;
+  ShowBadge: boolean;
 };
 
 export type AuthorizationRow = {

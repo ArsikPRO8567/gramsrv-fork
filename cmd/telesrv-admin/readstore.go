@@ -385,6 +385,10 @@ type RestrictionRow struct {
 	Actor     string
 	CommandID string
 	UpdatedAt time.Time
+	// Раунд 68: расширенные параметры заморозки.
+	ResetSessions   bool
+	BlockPhoneLogin bool
+	ShowBadge       bool
 }
 
 type AuthorizationRow struct {
@@ -1049,11 +1053,13 @@ WHERE u.id = $1`, userID).Scan(
 func (s *readStore) restriction(ctx context.Context, userID int64) (RestrictionRow, bool, error) {
 	var r RestrictionRow
 	err := s.pool.QueryRow(ctx, `
-SELECT frozen, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at
+SELECT frozen, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at,
+	reset_sessions, block_phone_login, show_badge
 FROM account_restrictions
 WHERE user_id = $1`, userID).Scan(
 		&r.Frozen, &r.Since, &r.Until, &r.AppealURL,
 		&r.Reason, &r.Actor, &r.CommandID, &r.UpdatedAt,
+		&r.ResetSessions, &r.BlockPhoneLogin, &r.ShowBadge,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {

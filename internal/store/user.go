@@ -36,6 +36,15 @@ type UserStore interface {
 	// SetServiceAccount выставляет/снимает флаг service_account. Неизвестный
 	// id = domain.ErrUserNotFound.
 	SetServiceAccount(ctx context.Context, userID int64, service bool) error
+	// PhoneNumberBanned/SetPhoneNumberBanned (раунд 68, миграция 0219):
+	// блокировка входа по номеру телефона (users.phone_number_banned).
+	// Выдаётся заморозкой с настройкой «заблокировать логин», снимается
+	// при разморозке. PhoneNumberBannedByPhone — auth-путь до авторизации
+	// (sendCode/signIn видят только номер); реализации без проверки
+	// (нет аккаунта/номера) отвечают false.
+	PhoneNumberBanned(ctx context.Context, userID int64) (bool, error)
+	PhoneNumberBannedByPhone(ctx context.Context, phone string) (bool, error)
+	SetPhoneNumberBanned(ctx context.Context, userID int64, banned bool) error
 	// Factchecker читает флаг factchecker (миграция 0214, раунд 64):
 	// право управлять факт-чеками постов каналов (messages.editFactCheck /
 	// messages.deleteFactCheck). Ботам дополнительно требуется

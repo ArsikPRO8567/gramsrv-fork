@@ -563,6 +563,8 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 |---|---|---|
 | `TELESRV_RATING_ENABLED` | bool / `true` | 启用本地复合评分及客户端等级投影；关闭时拒绝评分写入且客户端 rating flags 保持未设置。 |
 | `TELESRV_RATING_PENDING_DELAY` | duration / `24h` | 本地评分上涨进入可见后台等级前的等待期；下降立即生效。允许 `0..720h`，`0` 表示立即应用。 |
+| `TELESRV_FREEZE_BADGE_DOCUMENT_ID` | int64 / `5431895003821513760` | Раунд 68: document id custom-эмодзи значка заморозки (кастомная верификация от имени 777000; снежинка из совместимого снимка эмодзи/стикеров). Не указан → дефолт; `0` полностью отключает значок. |
+| `TELESRV_FREEZE_ALLOWED_PEER_IDS` | int64 list / пусто | Раунд 68: белый список аккаунтов, которым замороженный пользователь может писать (спам-бот апелляции). 777000 разрешён всегда, сервисные и support-аккаунты разрешаются динамически; список добавляет статичных пиров и публикуется замороженному клиенту через `help.getAppConfig` (`freeze_allowed_peer_ids`). Через запятую. |
 | `TELESRV_RATING_RECOMPUTE_INTERVAL` | duration / `15m` | 后台重算周期，必须为正数。 |
 | `TELESRV_RATING_RECOMPUTE_BATCH` | int / `500` | 每轮重算的 stale projection 数，必须为 `1..10000`。 |
 | `TELESRV_RATING_STALE_AFTER` | duration / `6h` | 超过该年龄的评分进入重算，必须为正数。 |

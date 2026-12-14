@@ -228,7 +228,9 @@ func TestProjectorAccountFreezeIsViewerScopedAndReversible(t *testing.T) {
 		otherViewer  = int64(4002)
 	)
 	freezes := &fakeAccountFreezes{items: map[int64]domain.AccountFreeze{
-		frozenUserID: {UserID: frozenUserID, Frozen: true, Version: 3},
+		// Раунд 68: ShowBadge=true — значок (кастомная верификация 777000)
+		// рисуется на границе ответа rpc; проекция всегда даёт tombstone.
+		frozenUserID: {UserID: frozenUserID, Frozen: true, ShowBadge: true, Version: 3},
 	}}
 	projector := New(WithAccountFreezeProvider(freezes))
 	base := []domain.User{{
@@ -238,23 +240,41 @@ func TestProjectorAccountFreezeIsViewerScopedAndReversible(t *testing.T) {
 		RestrictionReasons: []domain.UserRestrictionReason{{Platform: "all", Reason: "stale", Text: "stale"}},
 	}}
 
+	// Раунд 68: официальный вид заморозки — для других аккаунт выглядит
+	// «Удаленным» (Deleted tombstone: только id/access_hash/deleted),
+	// предупреждение «This account is frozen.» больше НЕ публикуется:
+	// чат с замороженным аккаунтом можно просматривать.
 	otherView, err := projector.ForViewer(ctx, otherViewer, base)
 	if err != nil {
 		t.Fatalf("ForViewer(other): %v", err)
 	}
 	got := projectionUser(t, otherView, frozenUserID)
-	if !reflect.DeepEqual(got.RestrictionReasons, domain.AccountFrozenRestrictionReasons()) {
-		t.Fatalf("other-view restriction = %+v, want frozen restriction", got.RestrictionReasons)
+	if !got.Deleted {
+		t.Fatalf("other-view deleted=%v, want frozen tombstone", got.Deleted)
+	}
+	if got.FirstName != "" || got.LastName != "" || got.Username != "" || got.Phone != "" {
+		t.Fatalf("frozen tombstone retained identity: %+v", got)
+	}
+	if len(got.RestrictionReasons) != 0 {
+		t.Fatalf("frozen tombstone retains restriction = %+v, want none (no popup)", got.RestrictionReasons)
 	}
 	if base[0].RestrictionReasons[0].Reason != "stale" {
 		t.Fatalf("projection mutated base user: %+v", base[0])
 	}
 
+	// Сам владелец видит свой обычный профиль — аккаунт остаётся читаемым.
 	selfView, err := projector.ForViewer(ctx, frozenUserID, base)
 	if err != nil {
 		t.Fatalf("ForViewer(self): %v", err)
 	}
-	if reasons := projectionUser(t, selfView, frozenUserID).RestrictionReasons; len(reasons) != 0 {
+	self := projectionUser(t, selfView, frozenUserID)
+	if self.Deleted {
+		t.Fatal("self-view deleted=true, want real profile")
+	}
+	if self.FirstName != "Frozen" {
+		t.Fatalf("self-view first_name = %q, want Frozen", self.FirstName)
+	}
+	if reasons := self.RestrictionReasons; len(reasons) != 0 {
 		t.Fatalf("self-view restriction = %+v, want none", reasons)
 	}
 
@@ -262,21 +282,31 @@ func TestProjectorAccountFreezeIsViewerScopedAndReversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForViewers: %v", err)
 	}
-	if reasons := projectionUser(t, batch[otherViewer], frozenUserID).RestrictionReasons; !reflect.DeepEqual(reasons, domain.AccountFrozenRestrictionReasons()) {
-		t.Fatalf("batch other-view restriction = %+v", reasons)
+	if batchOther := projectionUser(t, batch[otherViewer], frozenUserID); !batchOther.Deleted || len(batchOther.RestrictionReasons) != 0 {
+		t.Fatalf("batch other-view = deleted=%v reasons=%+v", batchOther.Deleted, batchOther.RestrictionReasons)
 	}
-	if reasons := projectionUser(t, batch[frozenUserID], frozenUserID).RestrictionReasons; len(reasons) != 0 {
-		t.Fatalf("batch self-view restriction = %+v, want none", reasons)
+	if batchSelf := projectionUser(t, batch[frozenUserID], frozenUserID); batchSelf.Deleted {
+		t.Fatal("batch self-view deleted=true, want real profile")
 	}
 
+	// Разморозка восстанавливает проекцию: имя и все данные возвращаются.
+	// Вход — свежая базовая проекция (store после разморозки возвращает
+	// реальные данные): уже снятая проекция tombstone не «расклеивается»
+	// назад — как и у удалённых аккаунтов, необратимость видовой формы
+	// остаётся свойством входа, а не заморозки.
 	freezes.items = nil
-	unfrozenView, err := projector.ForViewer(ctx, otherViewer, otherView)
+	unfrozenView, err := projector.ForViewer(ctx, otherViewer, base)
 	if err != nil {
 		t.Fatalf("ForViewer(after unfreeze): %v", err)
 	}
-	if reasons := projectionUser(t, unfrozenView, frozenUserID).RestrictionReasons; len(reasons) != 0 {
-		t.Fatalf("unfrozen projection retained restriction = %+v", reasons)
+	restored := projectionUser(t, unfrozenView, frozenUserID)
+	if restored.Deleted {
+		t.Fatal("unfrozen projection still deleted, want restored profile")
 	}
+	if restored.FirstName != "Frozen" {
+		t.Fatalf("unfrozen first_name = %q, want Frozen", restored.FirstName)
+	}
+	_ = otherView
 }
 
 // TestForViewersEquivalentToForViewer 锁定 fan-out 模板化的核心安全网：ForViewers(viewers, users)

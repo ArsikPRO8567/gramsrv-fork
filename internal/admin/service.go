@@ -244,6 +244,13 @@ type UsersService interface {
 	SetScamFake(ctx context.Context, userID int64, scam, fake bool) (domain.User, error)
 	SetSupport(ctx context.Context, userID int64, support bool) (domain.User, error)
 	SetServiceAccount(ctx context.Context, userID int64, service bool) error
+	// PhoneNumberBanned/SetPhoneNumberBanned (раунд 68, миграция 0219):
+	// блокировка входа по номеру телефона. Выдаётся заморозкой с настройкой
+	// «заблокировать логин» (users.phone_number_banned), снимается при
+	// разморозке — «возможность войти в аккаунт» возвращается вместе с
+	// остальными данными.
+	PhoneNumberBanned(ctx context.Context, userID int64) (bool, error)
+	SetPhoneNumberBanned(ctx context.Context, userID int64, banned bool) error
 	// Factchecker/SetFactchecker — раунд 64 (миграция 0214): чтение и
 	// переключение флага фактчекера; ботам для управления факт-чеками
 	// дополнительно нужен service_account (правило в users.CanEditFactChecks).
@@ -547,22 +554,30 @@ type Dependencies struct {
 	UserNotifier           UserNotifier
 	UserModerationNotifier UserModerationNotifier
 	FreezeNotifier         AccountFreezeNotifier
-	Channels               ChannelsService
-	ChannelNotifier        ChannelNotifier
-	Messages               MessagesService
-	Gifts                  GiftsService
-	GiftGranter            GiftGranter
-	OfficialGifts          OfficialGiftsSource
-	Bots                   BotService
-	Broadcast              BroadcastService
-	Emoji                  EmojiService
-	StickerSets            StickerSetsService
-	GifCatalog             GifCatalogService
-	Moderation             ModerationService
-	Usernames              CollectibleUsernamesService
-	CollectiblePhones      CollectiblePhonesService
-	Rating                 AccountRatingService
-	Verification           VerificationService
+	// FreezeAllowedPeerIDs (раунд 68) — статичный белый список аккаунтов,
+	// которым замороженный пользователь может писать (спам-бот апелляции
+	// и т.п.). 777000 (OfficialSystemUserID) разрешён всегда; сервисные
+	// аккаунты (users.service_account) и support-аккаунты разрешены
+	// динамически на отправке. Значение задаётся .env
+	// (TELESRV_FREEZE_ALLOWED_PEER_IDS) и публикуется замороженному
+	// аккаунту через help.getAppConfig (freeze_allowed_peer_ids).
+	FreezeAllowedPeerIDs []int64
+	Channels             ChannelsService
+	ChannelNotifier      ChannelNotifier
+	Messages             MessagesService
+	Gifts                GiftsService
+	GiftGranter          GiftGranter
+	OfficialGifts        OfficialGiftsSource
+	Bots                 BotService
+	Broadcast            BroadcastService
+	Emoji                EmojiService
+	StickerSets          StickerSetsService
+	GifCatalog           GifCatalogService
+	Moderation           ModerationService
+	Usernames            CollectibleUsernamesService
+	CollectiblePhones    CollectiblePhonesService
+	Rating               AccountRatingService
+	Verification         VerificationService
 	// BotVerification is the third-party mechanism, wired separately from
 	// Verification: the two never read each other's state.
 	BotVerification BotVerificationService
@@ -597,6 +612,7 @@ type Service struct {
 	userNotifier           UserNotifier
 	userModerationNotifier UserModerationNotifier
 	freezeNotifier         AccountFreezeNotifier
+	freezeAllowedPeerIDs   []int64
 	channels               ChannelsService
 	channelNotifier        ChannelNotifier
 	messages               MessagesService
@@ -673,6 +689,7 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	if deps.FreezeNotifier != nil {
 		s.freezeNotifier = deps.FreezeNotifier
 	}
+	s.freezeAllowedPeerIDs = deps.FreezeAllowedPeerIDs
 	if deps.Channels != nil {
 		s.channels = deps.Channels
 	}
@@ -1136,12 +1153,27 @@ type PublishStarGiftCollectiblesRequest struct {
 	CopyFromRevisionID int64 `json:"copy_from_revision_id,string,omitempty"`
 }
 
+// SetAccountFrozenRequest — заморозка/разморозка аккаунта (панель и
+// команды 777000 через ApplyAccountFreeze). Раунд 68: расширенные параметры.
 type SetAccountFrozenRequest struct {
 	CommandMeta
 	UserID    int64     `json:"user_id"`
 	Frozen    bool      `json:"frozen"`
 	Until     time.Time `json:"freeze_until,omitempty"`
 	AppealURL string    `json:"freeze_appeal_url,omitempty"`
+	// ResetSessions — «сбросить все сессии при заморозке» (да/нет). При
+	// включении все авторизации аккаунта terminating'ся (RevokeSessions
+	// семантика); при разморозке параметр игнорируется.
+	ResetSessions bool `json:"reset_sessions,omitempty"`
+	// BlockPhoneLogin — «заблокировать ли номер телефона для входа».
+	// Включение выставляет users.phone_number_banned; разморозка снимает
+	// флаг всегда (восстановление возможности входа), независимо от того,
+	// кто и когда его выставил заморозкой.
+	BlockPhoneLogin bool `json:"block_phone_login,omitempty"`
+	// ShowBadge — «отображать ли значок заморозки» (кастомная верификация
+	// от 777000). nil = дефолт true (официальное поведение); явный false
+	// скрывает значок — аккаунт выглядит как «Deleted Account» без значка.
+	ShowBadge *bool `json:"show_badge,omitempty"`
 }
 
 type GrantPremiumRequest struct {
@@ -1690,6 +1722,11 @@ func validateAccountFreeze(freeze domain.AccountFreeze) error {
 		if !freeze.Since.IsZero() || !freeze.Until.IsZero() || freeze.AppealURL != "" {
 			return fmt.Errorf("inactive freeze retains client-visible state")
 		}
+		// Раунд 68: неактивная заморозка не сохраняет операторские параметры —
+		// сессии не «остаются сброшенными», блокировка логина и значок сняты.
+		if freeze.ResetSessions || freeze.BlockPhoneLogin || freeze.ShowBadge {
+			return fmt.Errorf("inactive freeze retains extended parameters")
+		}
 		return nil
 	}
 	if freeze.Since.IsZero() || freeze.Until.IsZero() || !freeze.Until.After(freeze.Since) ||
@@ -1715,6 +1752,99 @@ func (s *Service) CanSendMessages(ctx context.Context, userID int64) error {
 		return domain.ErrUserFrozen
 	}
 	return nil
+}
+
+// CanSendMessagesTo (раунд 68) — target-aware гейт отправки: замороженный
+// аккаунт сохраняет возможность писать в белый список апелляции (например,
+// спам-бот). Разрешены: 777000 (OfficialSystemUserID), аккаунты из
+// FreezeAllowedPeerIDs (.env), сервисные (users.service_account) и
+// support-аккаунты. Каналы/группы и все прочие получатели запрещены —
+// это форма CanSendMessages для приватных сообщений.
+func (s *Service) CanSendMessagesTo(ctx context.Context, senderUserID, targetUserID int64) error {
+	if senderUserID <= 0 || targetUserID <= 0 {
+		return nil
+	}
+	freeze, found, err := s.AccountFreeze(ctx, senderUserID)
+	if err != nil {
+		return err
+	}
+	if !found || !freeze.Frozen {
+		return nil
+	}
+	return s.frozenMessageTargetError(ctx, targetUserID)
+}
+
+// frozenMessageTargetError возвращает nil, когда target входит в белый
+// список апелляции замороженного отправителя, иначе domain.ErrUserFrozen.
+func (s *Service) frozenMessageTargetError(ctx context.Context, targetUserID int64) error {
+	if targetUserID == domain.OfficialSystemUserID {
+		return nil
+	}
+	for _, allowed := range s.freezeAllowedPeerIDs {
+		if allowed == targetUserID {
+			return nil
+		}
+	}
+	if u, found, err := s.adminUserIfConfigured(ctx, targetUserID); err != nil {
+		return err
+	} else if found {
+		if u.Support {
+			return nil
+		}
+		if service, err := s.serviceAccountFlag(ctx, targetUserID); err == nil && service {
+			return nil
+		}
+	}
+	return domain.ErrUserFrozen
+}
+
+func (s *Service) adminUserIfConfigured(ctx context.Context, userID int64) (domain.User, bool, error) {
+	if s == nil || s.users == nil {
+		return domain.User{}, false, nil
+	}
+	return s.users.AdminUser(ctx, userID)
+}
+
+// serviceAccountFlag читает флаг service_account цели через optional
+// store-интерфейс (реализуют postgres/memory UserStore); отсутствие
+// зависимости трактуется как false — цель не входит в белый список.
+func (s *Service) serviceAccountFlag(ctx context.Context, userID int64) (bool, error) {
+	if s == nil || s.users == nil {
+		return false, nil
+	}
+	reader, ok := s.users.(interface {
+		ServiceAccount(ctx context.Context, userID int64) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return reader.ServiceAccount(ctx, userID)
+}
+
+// FreezeAllowedPeers (раунд 68) — белый список апелляции для help.getAppConfig:
+// 777000 + статичный .env список. Клинент замороженного аккаунта показывает
+// эти пиров как доступные для переписки (freeze_allowed_peer_ids).
+func (s *Service) FreezeAllowedPeers(ctx context.Context, userID int64) ([]int64, error) {
+	freeze, found, err := s.AccountFreeze(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || !freeze.Frozen {
+		return nil, nil
+	}
+	out := []int64{domain.OfficialSystemUserID}
+	seen := map[int64]struct{}{domain.OfficialSystemUserID: {}}
+	for _, allowed := range s.freezeAllowedPeerIDs {
+		if allowed <= 0 {
+			continue
+		}
+		if _, dup := seen[allowed]; dup {
+			continue
+		}
+		seen[allowed] = struct{}{}
+		out = append(out, allowed)
+	}
+	return out, nil
 }
 
 func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequest) (CommandResult, error) {
@@ -1749,6 +1879,12 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 		if err != nil {
 			return CommandResult{}, err
 		}
+		// Раунд 68: расширенные параметры. show_badge nil = дефолт true
+		// (официальное поведение заморозки); явный false скрывает значок.
+		showBadge := true
+		if req.ShowBadge != nil {
+			showBadge = *req.ShowBadge
+		}
 		next := domain.AccountFreeze{
 			UserID:    req.UserID,
 			Frozen:    req.Frozen,
@@ -1757,8 +1893,13 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 			CommandID: req.CommandID,
 		}
 		if req.Frozen {
+			next.ResetSessions = req.ResetSessions
+			next.BlockPhoneLogin = req.BlockPhoneLogin
+			next.ShowBadge = showBadge
 			next.Since = now
 			if found && prev.Frozen {
+				// Повторная заморозка обновляет параметры: since сохраняется,
+				// until/appeal/флаги берутся из запроса.
 				next.Since = prev.Since
 			}
 			next.Until = req.Until.UTC()
@@ -1769,7 +1910,10 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 		}
 		wouldChange := !found || prev.Frozen != next.Frozen ||
 			!prev.Since.Equal(next.Since) || !prev.Until.Equal(next.Until) ||
-			prev.AppealURL != next.AppealURL
+			prev.AppealURL != next.AppealURL ||
+			prev.ResetSessions != next.ResetSessions ||
+			prev.BlockPhoneLogin != next.BlockPhoneLogin ||
+			prev.ShowBadge != next.ShowBadge
 		details := map[string]any{
 			"previous_frozen": found && prev.Frozen,
 			"new_frozen":      req.Frozen,
@@ -1779,6 +1923,9 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 			details["freeze_since"] = next.Since.Format(time.RFC3339)
 			details["freeze_until"] = next.Until.Format(time.RFC3339)
 			details["freeze_appeal_url"] = next.AppealURL
+			details["reset_sessions"] = next.ResetSessions
+			details["block_phone_login"] = next.BlockPhoneLogin
+			details["show_badge"] = next.ShowBadge
 		}
 		if req.DryRun {
 			return CommandResult{Message: "dry-run completed", Details: details}, nil
@@ -1787,6 +1934,34 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 		if err != nil {
 			return CommandResult{}, err
 		}
+		// Раунд 68: побочные эффекты настроек заморозки. Сбой эффекта не
+		// откатывает саму заморозку (состояние в account_restrictions уже
+		// зафиксировано) — он попадает в details и лог команды.
+		if req.Frozen {
+			if next.ResetSessions {
+				if revoked, resetErr := s.revokeAllAccountSessions(ctx, req.UserID); resetErr != nil {
+					details["reset_sessions_error"] = resetErr.Error()
+				} else {
+					details["reset_sessions_revoked"] = revoked
+				}
+			}
+			if next.BlockPhoneLogin {
+				if banErr := s.setPhoneNumberBanned(ctx, req.UserID, true); banErr != nil {
+					details["block_phone_login_error"] = banErr.Error()
+				} else {
+					details["phone_login_blocked"] = true
+				}
+			}
+		} else {
+			// Разморозка всегда возвращает возможность входа: снимаем
+			// users.phone_number_banned независимо от того, когда и кем
+			// он был выставлен заморозкой.
+			if banErr := s.setPhoneNumberBanned(ctx, req.UserID, false); banErr != nil {
+				details["restore_login_error"] = banErr.Error()
+			} else {
+				details["phone_login_restored"] = true
+			}
+		}
 		details["updated_at"] = updated.UpdatedAt.UTC().Format(time.RFC3339)
 		details["version"] = updated.Version
 		if err := s.notifyAccountFreezeChanged(ctx, updated); err != nil {
@@ -1794,6 +1969,86 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 		}
 		return CommandResult{Message: "account freeze updated", Details: details}, nil
 	})
+}
+
+// revokeAllAccountSessions (раунд 68) — «сбросить все сессии при заморозке»:
+// терминирует каждую авторизацию аккаунта (RevokeSessions revoke_all
+// семантика) и отзывает их auth key. Вызывается после фиксации заморозки.
+func (s *Service) revokeAllAccountSessions(ctx context.Context, userID int64) (int, error) {
+	if s == nil || s.auth == nil || s.revoker == nil {
+		return 0, fmt.Errorf("admin auth dependencies are not configured")
+	}
+	deleted, err := s.auth.ResetAuthorizations(ctx, userID, [8]byte{})
+	if err != nil {
+		return 0, err
+	}
+	for _, a := range deleted {
+		if err := s.revoker.RevokeAuthorizationAuthKey(ctx, a.AuthKeyID, userID); err != nil {
+			return len(deleted), err
+		}
+	}
+	return len(deleted), nil
+}
+
+// setPhoneNumberBanned (раунд 68) — включение/снятие блокировки входа по
+// номеру через store (users.phone_number_banned). Отсутствие зависимости
+// не блокирует заморозку: детали фиксируются в результате команды.
+func (s *Service) setPhoneNumberBanned(ctx context.Context, userID int64, banned bool) error {
+	if s == nil || s.users == nil {
+		return fmt.Errorf("admin user dependency is not configured")
+	}
+	bans, ok := s.users.(interface {
+		SetPhoneNumberBanned(ctx context.Context, userID int64, banned bool) error
+	})
+	if !ok {
+		return fmt.Errorf("phone ban store is not configured")
+	}
+	return bans.SetPhoneNumberBanned(ctx, userID, banned)
+}
+
+// ApplyAccountFreeze (раунд 68) — мост команд 777000 (/freeze, /unfreeze) в
+// операторскую заморозку: принимает доменную модель без зависимости rpc от
+// admin-типов, исполняет ту же SetAccountFrozen машинерию (валидация,
+// CommandMeta, побочные эффекты, уведомления) и возвращает фактическое
+// состояние заморозки.
+func (s *Service) ApplyAccountFreeze(ctx context.Context, freeze domain.AccountFreeze) (domain.AccountFreeze, error) {
+	if freeze.UserID <= 0 {
+		return domain.AccountFreeze{}, fmt.Errorf("user_id is required")
+	}
+	reason := freeze.Reason
+	if strings.TrimSpace(reason) == "" {
+		// Команды 777000 (/freeze, /unfreeze) не несут текстовой причины —
+		// runCommand требует непустой Reason: подставляем служебную формулу.
+		reason = "777000 service account command"
+	}
+	req := SetAccountFrozenRequest{
+		CommandMeta: CommandMeta{
+			Actor:     freeze.Actor,
+			CommandID: freeze.CommandID,
+			Reason:    reason,
+		},
+		UserID:          freeze.UserID,
+		Frozen:          freeze.Frozen,
+		Until:           freeze.Until,
+		AppealURL:       freeze.AppealURL,
+		ResetSessions:   freeze.ResetSessions,
+		BlockPhoneLogin: freeze.BlockPhoneLogin,
+	}
+	if freeze.Frozen {
+		showBadge := freeze.ShowBadge
+		req.ShowBadge = &showBadge
+	}
+	if _, err := s.SetAccountFrozen(ctx, req); err != nil {
+		return domain.AccountFreeze{}, err
+	}
+	updated, found, err := s.AccountFreeze(ctx, freeze.UserID)
+	if err != nil {
+		return domain.AccountFreeze{}, err
+	}
+	if !found {
+		return domain.AccountFreeze{}, fmt.Errorf("freeze state for user %d vanished after apply", freeze.UserID)
+	}
+	return updated, nil
 }
 
 func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (CommandResult, error) {

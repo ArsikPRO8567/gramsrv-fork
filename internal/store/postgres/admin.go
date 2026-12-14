@@ -168,7 +168,8 @@ func scanAdminCommand(row pgx.Row) (domain.AdminCommand, error) {
 
 func (s *AdminStore) GetAccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error) {
 	row := s.db.QueryRow(ctx, `
-SELECT user_id, frozen, version, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at
+SELECT user_id, frozen, version, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at,
+	reset_sessions, block_phone_login, show_badge
 FROM account_restrictions
 WHERE user_id = $1`, userID)
 	r, err := scanAccountFreeze(row)
@@ -187,7 +188,8 @@ func (s *AdminStore) GetAccountFreezes(ctx context.Context, userIDs []int64) (ma
 		return out, nil
 	}
 	rows, err := s.db.Query(ctx, `
-SELECT user_id, frozen, version, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at
+SELECT user_id, frozen, version, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at,
+	reset_sessions, block_phone_login, show_badge
 FROM account_restrictions
 WHERE user_id = ANY($1::bigint[]) AND frozen = true`, userIDs)
 	if err != nil {
@@ -256,9 +258,10 @@ func setAccountFreezeRow(ctx context.Context, db sqlcgen.DBTX, freeze domain.Acc
 	}
 	row := db.QueryRow(ctx, `
 INSERT INTO account_restrictions (
-	user_id, frozen, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at
+	user_id, frozen, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at,
+	reset_sessions, block_phone_login, show_badge
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10,$11)
 ON CONFLICT (user_id) DO UPDATE SET
 	frozen = EXCLUDED.frozen,
 	frozen_since = EXCLUDED.frozen_since,
@@ -267,10 +270,15 @@ ON CONFLICT (user_id) DO UPDATE SET
 	reason = EXCLUDED.reason,
 	actor = EXCLUDED.actor,
 	command_id = EXCLUDED.command_id,
+	reset_sessions = EXCLUDED.reset_sessions,
+	block_phone_login = EXCLUDED.block_phone_login,
+	show_badge = EXCLUDED.show_badge,
 	version = account_restrictions.version + 1,
 	updated_at = now()
-RETURNING user_id, frozen, version, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at`,
+RETURNING user_id, frozen, version, frozen_since, frozen_until, appeal_url, reason, actor, command_id, updated_at,
+	reset_sessions, block_phone_login, show_badge`,
 		freeze.UserID, freeze.Frozen, since, until, freeze.AppealURL, freeze.Reason, freeze.Actor, freeze.CommandID,
+		freeze.ResetSessions, freeze.BlockPhoneLogin, freeze.ShowBadge,
 	)
 	out, err := scanAccountFreeze(row)
 	if err != nil {
@@ -290,6 +298,7 @@ func scanAccountFreeze(row accountFreezeScanner) (domain.AccountFreeze, error) {
 	if err := row.Scan(
 		&r.UserID, &r.Frozen, &r.Version, &since, &until, &r.AppealURL,
 		&r.Reason, &r.Actor, &r.CommandID, &updated,
+		&r.ResetSessions, &r.BlockPhoneLogin, &r.ShowBadge,
 	); err != nil {
 		return domain.AccountFreeze{}, err
 	}

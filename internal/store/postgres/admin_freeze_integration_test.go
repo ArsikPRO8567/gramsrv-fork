@@ -189,3 +189,109 @@ WHERE user_id = $1`, activeUserID)
 		t.Fatalf("rollback invalid freeze savepoint: %v", err)
 	}
 }
+
+// TestAccountFreezeExtendedColumnsAndPhoneBan (раунд 68, миграция 0219):
+// расширенные параметры заморозки (reset_sessions / block_phone_login /
+// show_badge) и блокировка входа по номеру (users.phone_number_banned)
+// проходят полный цикл store: дефолты старых заморозок, заморозка с
+// настройками, повторная заморозка (обновление параметров), разморозка
+// (параметры обнуляются), чтение флага по номеру для auth-пути.
+func TestAccountFreezeExtendedColumnsAndPhoneBan(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	const userID = int64(1999999885)
+	if _, err := tx.Exec(ctx, `
+INSERT INTO users (id, access_hash, phone, first_name)
+VALUES ($1, $1, '1999999885', 'Freeze extended test')`, userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	store := NewAdminStore(tx)
+
+	// Старая заморозка (до раунда 68): show_badge дефолт true, настройки off.
+	if _, err := tx.Exec(ctx, `
+INSERT INTO account_restrictions (user_id, frozen, frozen_since, frozen_until, appeal_url, reason, actor, command_id)
+VALUES ($1, true, now(), now() + interval '1 day', 'https://appeals.example.test', 'legacy', 'ops', 'legacy')`, userID); err != nil {
+		t.Fatalf("insert legacy freeze: %v", err)
+	}
+	legacy, found, err := store.GetAccountFreeze(ctx, userID)
+	if err != nil || !found {
+		t.Fatalf("legacy freeze read: found=%v err=%v", found, err)
+	}
+	if !legacy.ShowBadge {
+		t.Fatalf("legacy freeze show_badge = false, want default true (official look)")
+	}
+	if legacy.ResetSessions || legacy.BlockPhoneLogin {
+		t.Fatalf("legacy freeze extended defaults = %+v, want false", legacy)
+	}
+
+	// Заморозка с расширенными параметрами.
+	freeze := legacy
+	freeze.Frozen = true
+	freeze.ResetSessions = true
+	freeze.BlockPhoneLogin = true
+	freeze.ShowBadge = false
+	freeze.Reason = "spam"
+	freeze.Actor = "ops"
+	freeze.CommandID = "round68-1"
+	updated, err := store.SetAccountFreeze(ctx, freeze)
+	if err != nil {
+		t.Fatalf("set extended freeze: %v", err)
+	}
+	if !updated.ResetSessions || !updated.BlockPhoneLogin || updated.ShowBadge {
+		t.Fatalf("stored extended freeze = %+v", updated)
+	}
+	reread, found, err := store.GetAccountFreeze(ctx, userID)
+	if err != nil || !found {
+		t.Fatalf("reread freeze: found=%v err=%v", found, err)
+	}
+	if reread.Version <= legacy.Version {
+		t.Fatalf("version = %d, want bump above %d", reread.Version, legacy.Version)
+	}
+
+	// users.phone_number_banned: запись и чтение по id и по номеру.
+	var userStore *UserStore
+	if us, ok := any(NewUserStore(tx)).(*UserStore); ok {
+		userStore = us
+	} else {
+		t.Fatal("NewUserStore did not return *UserStore")
+	}
+	if err := userStore.SetPhoneNumberBanned(ctx, userID, true); err != nil {
+		t.Fatalf("set phone ban: %v", err)
+	}
+	banned, err := userStore.PhoneNumberBanned(ctx, userID)
+	if err != nil || !banned {
+		t.Fatalf("PhoneNumberBanned = %v err=%v, want true", banned, err)
+	}
+	byPhone, err := userStore.PhoneNumberBannedByPhone(ctx, "1999999885")
+	if err != nil || !byPhone {
+		t.Fatalf("PhoneNumberBannedByPhone = %v err=%v, want true", byPhone, err)
+	}
+	if unknown, err := userStore.PhoneNumberBannedByPhone(ctx, "9990000000"); err != nil || unknown {
+		t.Fatalf("unknown phone ban = %v err=%v, want false", unknown, err)
+	}
+
+	// Разморозка: параметры обнуляются, бан снимается.
+	if _, err := store.SetAccountFreeze(ctx, domain.AccountFreeze{UserID: userID, Frozen: false, Reason: "appeal", Actor: "ops", CommandID: "round68-2"}); err != nil {
+		t.Fatalf("unfreeze: %v", err)
+	}
+	clean, found, err := store.GetAccountFreeze(ctx, userID)
+	if err != nil || !found {
+		t.Fatalf("unfrozen read: found=%v err=%v", found, err)
+	}
+	if clean.Frozen || clean.ResetSessions || clean.BlockPhoneLogin || clean.ShowBadge {
+		t.Fatalf("unfrozen row = %+v, want zeroed extended parameters", clean)
+	}
+	if err := userStore.SetPhoneNumberBanned(ctx, userID, false); err != nil {
+		t.Fatalf("clear phone ban: %v", err)
+	}
+	if banned, err := userStore.PhoneNumberBanned(ctx, userID); err != nil || banned {
+		t.Fatalf("phone ban after restore = %v err=%v, want false", banned, err)
+	}
+}

@@ -557,14 +557,28 @@ func reapplyExclusiveCollectiblePhone(user domain.User, phone domain.Collectible
 	return user
 }
 
+// applyAccountFreezeProjection (раунд 68) — официальный вид заморозки:
+// аккаунт для всех, кроме самого владельца, выглядит как «Удаленный
+// аккаунт» (Deleted Tombstone-подобная проекция: только id/access_hash и
+// флаг deleted — официальные клиенты рисуют локализованное имя). Больше
+// НЕ публикует restrictionReason «This account is frozen.»: предупреждение
+// при открытии чата убрано — другие пользователи могут просматривать чат
+// с замороженным аккаунтом. Значок заморозки — кастомная верификация от
+// 777000, накладывается на границе ответа (bot_verification_projection)
+// в зависимости от show_badge заморозки; здесь он не нужен. Сам
+// владелец видит свой обычный профиль — аккаунт остаётся читаемым.
 func applyAccountFreezeProjection(user domain.User, viewerUserID int64, freeze domain.AccountFreeze) domain.User {
 	// Base users and self users must never retain a viewer-scoped restriction.
 	user.RestrictionReasons = nil
 	if user.Deleted || viewerUserID == 0 || user.ID == 0 || user.ID == viewerUserID || !freeze.Frozen {
 		return user
 	}
-	user.RestrictionReasons = domain.AccountFrozenRestrictionReasons()
-	return user
+	return domain.User{
+		ID:         user.ID,
+		AccessHash: user.AccessHash,
+		Deleted:    true,
+		Status:     domain.UserStatus{Kind: domain.UserStatusEmpty},
+	}
 }
 
 func prefetchPrivacyVisibility(ctx context.Context, privacy PrivacyEvaluator, viewerUserID int64, users []domain.User) (map[int64]map[domain.PrivacyKey]bool, error) {

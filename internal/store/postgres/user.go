@@ -405,6 +405,62 @@ func (s *UserStore) SetServiceAccount(ctx context.Context, userID int64, service
 	return nil
 }
 
+// PhoneNumberBanned читает флаг phone_number_banned (миграция 0219, раунд 68):
+// номер телефона заблокирован для входа (заморозка с настройкой «заблокировать
+// логин»; auth.sendCode/auth.signIn отвечают PHONE_NUMBER_BANNED). Снимается
+// при разморозке — возможность войти в аккаунт возвращается вместе с
+// остальными данными. Отсутствие строки = false. Колонка не входит в
+// sqlc-модель (как service_account/factchecker) — dedicated raw-SQL доступ.
+func (s *UserStore) PhoneNumberBanned(ctx context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	var banned bool
+	if err := s.db.QueryRow(ctx,
+		`SELECT phone_number_banned FROM users WHERE id=$1`, userID).Scan(&banned); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read user phone_number_banned: %w", err)
+	}
+	return banned, nil
+}
+
+// PhoneNumberBannedByPhone — тот же флаг, но по нормализованному номеру
+// телефона: auth.sendCode/auth.signIn видят только номер (пользователь ещё
+// не авторизован). Один запрос вместо ByPhone+PhoneNumberBanned.
+func (s *UserStore) PhoneNumberBannedByPhone(ctx context.Context, phone string) (bool, error) {
+	if phone == "" {
+		return false, nil
+	}
+	var banned bool
+	if err := s.db.QueryRow(ctx,
+		`SELECT phone_number_banned FROM users WHERE phone=$1`, phone).Scan(&banned); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read user phone_number_banned by phone: %w", err)
+	}
+	return banned, nil
+}
+
+// SetPhoneNumberBanned выставляет/снимает блокировку входа по номеру
+// (раунд 68). Операторские пути: заморозка с настройкой «заблокировать
+// логин» (включение) и разморозка (обязательное снятие — «возможность
+// войти в аккаунт» возвращается вместе с данными). Обновлённая проекция
+// инвалидируется вызывающим слоем.
+func (s *UserStore) SetPhoneNumberBanned(ctx context.Context, userID int64, banned bool) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE users SET phone_number_banned=$2, updated_at=now() WHERE id=$1`, userID, banned)
+	if err != nil {
+		return fmt.Errorf("set user phone_number_banned: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
 // Factchecker читает флаг factchecker (миграция 0214, раунд 64): право
 // управлять факт-чеками постов каналов. Ботам дополнительно требуется
 // service_account — правило в users.CanEditFactChecks. Отсутствие строки

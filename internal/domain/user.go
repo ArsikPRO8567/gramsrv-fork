@@ -161,6 +161,12 @@ type User struct {
 	Contact     bool
 	Mutual      bool
 	CloseFriend bool
+	// PhoneNumberBanned (раунд 68, миграция 0219) — номер телефона заблокирован
+	// для входа (auth.sendCode/auth.signIn отвечают PHONE_NUMBER_BANNED).
+	// Выдаётся заморозкой с настройкой «заблокировать логин», снимается при
+	// разморозке. Читается dedicated store-методом (users.phone_number_banned
+	// не входит в sqlc-модель, как service_account/factchecker).
+	PhoneNumberBanned bool
 	// RestrictionReasons are transient, viewer-scoped unavailability reasons.
 	// They are produced after loading the viewer-independent base user and must
 	// never be persisted in users or the base-user cache.
@@ -221,14 +227,6 @@ type UserRestrictionReason struct {
 	Platform string
 	Reason   string
 	Text     string
-}
-
-func AccountFrozenRestrictionReasons() []UserRestrictionReason {
-	return []UserRestrictionReason{{
-		Platform: "all",
-		Reason:   "frozen",
-		Text:     "This account is frozen.",
-	}}
 }
 
 // PremiumActiveAt 报告用户在 now（Unix 秒）时刻是否为有效会员。

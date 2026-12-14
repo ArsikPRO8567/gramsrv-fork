@@ -359,6 +359,11 @@ func floodWaitErr(seconds int) error {
 // phoneNumberInvalidErr 表示手机号为空或格式非法（auth.sendCode/signIn/signUp）。
 func phoneNumberInvalidErr() error { return tgerr.New(406, "PHONE_NUMBER_INVALID") }
 
+// phoneNumberBannedErr (раунд 68) — официальный ответ сервера на попытку
+// войти по заблокированному номеру (users.phone_number_banned; заморозка
+// с настройкой «заблокировать логин»). Снимается разморозкой.
+func phoneNumberBannedErr() error { return tgerr.New(400, "PHONE_NUMBER_BANNED") }
+
 func phoneNumberOccupiedErr() error { return tgerr.New(400, "PHONE_NUMBER_OCCUPIED") }
 func phoneCodeEmptyErr() error      { return tgerr.New(400, "PHONE_CODE_EMPTY") }
 func phoneCodeInvalidErr() error    { return tgerr.New(400, "PHONE_CODE_INVALID") }
@@ -444,6 +449,8 @@ func signInErr(err error) error {
         case errors.Is(err, auth.ErrPhoneNumberInvalid),
                 errors.Is(err, auth.ErrSystemUserLoginForbidden):
                 return phoneNumberInvalidErr()
+        case errors.Is(err, auth.ErrPhoneNumberBanned):
+                return phoneNumberBannedErr()
         case errors.Is(err, auth.ErrCodeInvalid):
                 return tgerr.New(400, "PHONE_CODE_INVALID")
         case errors.Is(err, auth.ErrCodeExpired):

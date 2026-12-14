@@ -19,6 +19,7 @@ type UserStore struct {
 	// factcheckers — флаг factchecker (миграция 0214, раунд 64);
 	// отсутствие записи = false, как у postgres.
 	factcheckers map[int64]bool
+	phoneBanned   map[int64]bool
 	// smsjobsAvailable — флаг участия в peer-to-peer login program
 	// (миграция 0216, раунд 65); отсутствие записи = false, как у postgres.
 	smsjobsAvailable map[int64]bool
@@ -437,6 +438,53 @@ func (s *UserStore) SetSMSJobsAvailable(_ context.Context, userID int64, availab
 		s.smsjobsAvailable = make(map[int64]bool)
 	}
 	s.smsjobsAvailable[userID] = available
+	return nil
+}
+
+// PhoneNumberBanned читает флаг phone_number_banned (миграция 0219, раунд 68):
+// вход по номеру телефона заблокирован (заморозка с «заблокировать логин»,
+// PHONE_NUMBER_BANNED при auth.sendCode/auth.signIn). Отсутствие записи = false.
+func (s *UserStore) PhoneNumberBanned(_ context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.phoneBanned[userID], nil
+}
+
+// PhoneNumberBannedByPhone — тот же флаг по номеру телефона (auth-путь до
+// авторизации). Пустой/неизвестный номер = false.
+func (s *UserStore) PhoneNumberBannedByPhone(_ context.Context, phone string) (bool, error) {
+	if phone == "" {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for id, banned := range s.phoneBanned {
+		if !banned {
+			continue
+		}
+		if u, ok := s.byID[id]; ok && u.Phone == phone {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// SetPhoneNumberBanned выставляет/снимает блокировку входа по номеру.
+// Неизвестный или удалённый id = domain.ErrUserNotFound.
+func (s *UserStore) SetPhoneNumberBanned(_ context.Context, userID int64, banned bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.byID[userID]
+	if !ok || u.Deleted {
+		return domain.ErrUserNotFound
+	}
+	if s.phoneBanned == nil {
+		s.phoneBanned = make(map[int64]bool)
+	}
+	s.phoneBanned[userID] = banned
 	return nil
 }
 

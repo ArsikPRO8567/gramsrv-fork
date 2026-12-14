@@ -21,9 +21,13 @@ func TestAccountFreezeNotificationPushesCurrentViewerProjection(t *testing.T) {
 	sessions := &captureSessions{}
 	freezeSvc := &freezeWorkerService{}
 	users := &freezeWorkerUsers{user: domain.User{
-		ID:                 frozenID,
-		FirstName:          "Frozen",
-		RestrictionReasons: domain.AccountFrozenRestrictionReasons(),
+		ID:        frozenID,
+		FirstName: "Frozen",
+		RestrictionReasons: []domain.UserRestrictionReason{{
+			Platform: "all",
+			Reason:   "frozen",
+			Text:     "This account is frozen.",
+		}},
 	}}
 	r := New(Config{}, Deps{
 		AccountFreeze: freezeSvc,

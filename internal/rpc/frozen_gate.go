@@ -18,6 +18,35 @@ var frozenAlwaysBlockedMethods = map[string]struct{}{
 	"channels.deleteMessages": {},
 	"channels.joinChannel":    {},
 	"channels.searchPosts":    {},
+
+	// Раунд 68: заморозка аккаунта по официальной механике. Чтение списков
+	// подарков (своих/пользователей/каналов/групп) и вариантов покупки
+	// премиума/звёзд — это read-префиксные методы, которые базовый шлюз
+	// пропускает: блокируем явно. Оплата (payments.send*/resolve*) и удаление
+	// сообщений (messages/channels.delete*) и так вне read-префиксов —
+	// перечислены для документирования запрета; pairs не меняют семантику.
+	"payments.getSavedStarGifts":         {},
+	"payments.getStarGiftCollections":    {},
+	"payments.getStarsTopupOptions":      {},
+	"payments.getStarsGiftOptions":       {},
+	"payments.getStarsGiveawayOptions":   {},
+	"payments.getPremiumGiftCodeOptions": {},
+	"payments.canPurchaseStore":          {},
+	"messages.deleteMessages":            {},
+	"messages.deleteHistory":             {},
+	"messages.deleteScheduledMessages":   {},
+}
+
+// Раунд 68: приватные отправки замороженного аккаунта исключены из
+// blanket-шлюза (метод не несёт пира, цель проверяется в app/messages
+// через admin service CanSendMessagesTo): белый список апелляции
+// (777000/спам-бот из .env, сервисные и support-аккаунты) может писать,
+// всё остальное отвечает FROZEN_METHOD_INVALID. Канальные отправки
+// остаются полностью заблокированы CanSendMessages без цели.
+var frozenSendMethods = map[string]struct{}{
+	"messages.sendMessage":    {},
+	"messages.sendMedia":      {},
+	"messages.sendMultiMedia": {},
 }
 
 // These methods are security/session housekeeping, read acknowledgements, or
@@ -59,6 +88,9 @@ func frozenMethodRequiresWriteGate(method string) bool {
 		return true
 	}
 	if _, allowed := frozenAllowedMutationNamedMethods[method]; allowed {
+		return false
+	}
+	if _, send := frozenSendMethods[method]; send {
 		return false
 	}
 	if strings.HasPrefix(method, "auth.") {

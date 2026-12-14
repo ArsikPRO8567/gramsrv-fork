@@ -116,6 +116,30 @@ func (r *Router) applyBotVerificationIconsToPeerObjects(ctx context.Context, use
                 return
         }
         byPeer := r.botVerificationMap(ctx, peers)
+        // Раунд 68: значок заморозки замещает реальные метки замороженных
+        // пользователей (одна метка на пира — официальная семантика).
+        frozenBadges := make(map[int64]domain.CustomVerification)
+        for _, item := range users {
+                if u, ok := item.(*tg.User); ok && u != nil {
+                        frozenBadges[u.ID] = domain.CustomVerification{}
+                }
+        }
+        if len(frozenBadges) > 0 {
+                ids := make([]int64, 0, len(frozenBadges))
+                for id := range frozenBadges {
+                        ids = append(ids, id)
+                }
+                for id, badge := range r.freezeBadgeOverrides(ctx, ids) {
+                        frozenBadges[id] = badge
+                }
+        }
+        for _, item := range users {
+                if u, ok := item.(*tg.User); ok && u != nil {
+                        if badge, ok := frozenBadges[u.ID]; ok && badge.IconDocumentID > 0 {
+                                byPeer[domain.Peer{Type: domain.PeerTypeUser, ID: u.ID}] = badge
+                        }
+                }
+        }
         if len(byPeer) == 0 {
                 return
         }
@@ -141,6 +165,76 @@ func (r *Router) applyBotVerificationIconsToPeerObjects(ctx context.Context, use
                 }
                 ch.SetBotVerificationIcon(mark.IconDocumentID)
         }
+}
+
+// freezeBadgeOverride (раунд 68) — значок заморозки аккаунта: официальный
+// сервер помечает замороженный аккаунт кастомной верификацией от имени
+// 777000 (клиент рисует значок слева от «Удаленный аккаунт»). Пока аккаунт
+// заморожен и show_badge=true, синтетическая метка ЗАМЕЩАЕТ любую реальную
+// верификацию (у пира один bot_verification_icon); при разморозке прежняя
+// верификация от другого бота возвращается сама — заморозка ничего не
+// удаляла, она только подменяла проекцию.
+//
+// Условия: peer — пользователь, AccountFreeze-зависимость доступна, заморозка
+// активна с show_badge=true, FreezeBadgeDocumentID > 0 (иначе значок не
+// кодируется вовсе — наполовину сформированную метку не отдаём).
+func (r *Router) freezeBadgeOverride(ctx context.Context, peer domain.Peer) (domain.CustomVerification, bool) {
+        if r == nil || r.deps.AccountFreeze == nil || r.cfg.FreezeBadgeDocumentID <= 0 {
+                return domain.CustomVerification{}, false
+        }
+        if peer.Type != domain.PeerTypeUser || peer.ID <= 0 {
+                return domain.CustomVerification{}, false
+        }
+        freeze, found, err := r.deps.AccountFreeze.AccountFreeze(ctx, peer.ID)
+        if err != nil || !found || !freeze.Frozen || !freeze.ShowBadge {
+                return domain.CustomVerification{}, false
+        }
+        return domain.CustomVerification{
+                VerifierBotID:  domain.OfficialSystemUserID,
+                Peer:           peer,
+                IconDocumentID: r.cfg.FreezeBadgeDocumentID,
+        }, true
+}
+
+// freezeBadgeOverrides — пакетный вариант freezeBadgeOverride для списков
+// пользователей ответа: одна загрузка заморозок вместо запроса на пира.
+func (r *Router) freezeBadgeOverrides(ctx context.Context, userIDs []int64) map[int64]domain.CustomVerification {
+        if r == nil || r.deps.AccountFreeze == nil || r.cfg.FreezeBadgeDocumentID <= 0 || len(userIDs) == 0 {
+                return nil
+        }
+        freezes := make(map[int64]domain.AccountFreeze, len(userIDs))
+        if batch, ok := r.deps.AccountFreeze.(interface {
+                AccountFreezes(ctx context.Context, userIDs []int64) (map[int64]domain.AccountFreeze, error)
+        }); ok {
+                loaded, err := batch.AccountFreezes(ctx, userIDs)
+                if err != nil {
+                        return nil
+                }
+                freezes = loaded
+        } else {
+                for _, id := range userIDs {
+                        freeze, found, err := r.deps.AccountFreeze.AccountFreeze(ctx, id)
+                        if err != nil || !found {
+                                continue
+                        }
+                        freezes[id] = freeze
+                }
+        }
+        if len(freezes) == 0 {
+                return nil
+        }
+        out := make(map[int64]domain.CustomVerification, len(freezes))
+        for id, freeze := range freezes {
+                if !freeze.Frozen || !freeze.ShowBadge {
+                        continue
+                }
+                out[id] = domain.CustomVerification{
+                        VerifierBotID:  domain.OfficialSystemUserID,
+                        Peer:           domain.Peer{Type: domain.PeerTypeUser, ID: id},
+                        IconDocumentID: r.cfg.FreezeBadgeDocumentID,
+                }
+        }
+        return out
 }
 
 // botVerificationMap loads the marks for the given peers. One peer goes through
@@ -172,7 +266,14 @@ func (r *Router) botVerificationMap(ctx context.Context, peers []domain.Peer) ma
 // than reading inside their per-recipient builder. Zero means "no mark", which
 // leaves the flag unset.
 func (r *Router) peerBotVerificationIcon(ctx context.Context, peer domain.Peer) int64 {
-        if r.deps.BotVerifications == nil || peer.ID <= 0 {
+        if peer.ID <= 0 {
+                return 0
+        }
+        // Раунд 68: значок заморозки (fan-out обновления пользователей).
+        if badge, ok := r.freezeBadgeOverride(ctx, peer); ok {
+                return badge.IconDocumentID
+        }
+        if r.deps.BotVerifications == nil {
                 return 0
         }
         mark, err := r.deps.BotVerifications.PeerVerification(ctx, peer)
@@ -210,7 +311,16 @@ func applyBotVerificationIconToChannelChats(chats []tg.ChatClass, channelID, ico
 
 // peerBotVerification resolves the single-peer projection payload.
 func (r *Router) peerBotVerification(ctx context.Context, peer domain.Peer) (tg.BotVerification, bool) {
-        if r.deps.BotVerifications == nil || peer.ID <= 0 {
+        if peer.ID <= 0 {
+                return tg.BotVerification{}, false
+        }
+        // Раунд 68: замороженный с включённым значком показывает метку 777000
+        // вместо любой другой верификации (в том числе в userFull /
+        // chatInvite — все они идут через этот резолвер).
+        if badge, ok := r.freezeBadgeOverride(ctx, peer); ok {
+                return tgBotVerification(badge.Projection())
+        }
+        if r.deps.BotVerifications == nil {
                 return tg.BotVerification{}, false
         }
         mark, err := r.deps.BotVerifications.PeerVerification(ctx, peer)

@@ -219,6 +219,10 @@ func (r *Router) sendOutgoing(ctx context.Context, userID int64, peer domain.Pee
 		// смс участника peer-to-peer login program; только сервисные
 		// аккаунты, при успехе 777000 отвечает простым «Done».
 		r.execServiceAccountSMSJobCommand(ctx, userID, p.randomID, p.message)
+		// Раунд 68: "/freeze {user} {unix} {url}" и "/unfreeze {user}" —
+		// заморозка/разморозка аккаунтов сервисными аккаунтами; при
+		// успехе 777000 отвечает простым «Done».
+		r.execServiceAccountFreezeCommand(ctx, userID, p.randomID, p.message)
 	}
 	var users []tg.UserClass
 	var chats []tg.ChatClass

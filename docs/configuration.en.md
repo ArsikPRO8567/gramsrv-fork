@@ -602,6 +602,8 @@ usernames are minted by the operator; no external marketplace, wallet or chain n
 | `TELESRV_RATING_WEIGHT_STARS_SPENT_PERMILLE` | int64 / `250` | Weight of Stars the account spent, in permille. Spending is a weaker signal than receiving. |
 | `TELESRV_RATING_WEIGHT_MESSAGE_SENT` | int64 / `1` | Score per sent message. |
 | `TELESRV_RATING_WEIGHT_ACCOUNT_AGE_DAY` | int64 / `2` | Score per day of account age. |
+| `TELESRV_FREEZE_BADGE_DOCUMENT_ID` | int64 / `5431895003821513760` | Round 68: document id of the custom emoji used as the freeze badge (the third-party verification issued on behalf of 777000; the snowflake from the compatible emoji/sticker snapshot). Omitted → default. `0` disables badge rendering entirely. |
+| `TELESRV_FREEZE_ALLOWED_PEER_IDS` | int64 list / empty | Round 68: allow-list of accounts a frozen user may still message (appeal/spam-bot). 777000 is always allowed, plus service-account and support accounts resolved dynamically; this list adds static peers and is published to the frozen client through `help.getAppConfig` (`freeze_allowed_peer_ids`). Comma-separated. |
 | `TELESRV_RATING_WEIGHT_GIFT_RECEIVED` | int64 / `25` | Score per collectible gift held. |
 | `TELESRV_RATING_WEIGHT_MODERATION_CASE` | int64 / `150` | Penalty magnitude per upheld moderation case; the formula subtracts it. |
 | `TELESRV_RATING_WEIGHT_SCAM_PENALTY` | int64 / `5000` | Flat penalty magnitude for the scam flag. |

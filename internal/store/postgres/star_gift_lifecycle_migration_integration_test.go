@@ -25,7 +25,10 @@ func TestStarGiftLifecycleMigrationsApply(t *testing.T) {
         // у premium_gift_codes. 0214 — флаг factchecker в users (право
         // управления факт-чеками постов каналов); 0215 — таблица
         // channel_message_fact_checks (факт-чеки постов каналов).
-        if status.Dirty || status.Empty || status.Version != 215 {
-                t.Fatalf("migration status = %+v, want clean version 215", status)
+        // Раунд 68: 0219 — расширенные параметры заморозки
+        // (users.phone_number_banned + account_restrictions
+        // reset_sessions/block_phone_login/show_badge).
+        if status.Dirty || status.Empty || status.Version != 219 {
+                t.Fatalf("migration status = %+v, want clean version 219", status)
         }
 }

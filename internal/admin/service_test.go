@@ -787,6 +787,7 @@ type fakeUsersService struct {
 	// factcheckers — флаг фактчекера (раунд 64) для админ-переключателя.
 	factcheckers     map[int64]bool
 	smsjobsAvailable map[int64]bool
+	phoneBanned      map[int64]bool
 }
 
 func (f *fakeUsersService) AdminUser(_ context.Context, userID int64) (domain.User, bool, error) {
@@ -908,6 +909,45 @@ func (f *fakeUsersService) SetSMSJobsAvailable(_ context.Context, userID int64, 
 		f.smsjobsAvailable = make(map[int64]bool)
 	}
 	f.smsjobsAvailable[userID] = available
+	return nil
+}
+
+// PhoneNumberBanned читает флаг phone_number_banned (раунд 68, миграция
+// 0219) — паритет с postgres/memory UserStore через app/users Service.
+func (f *fakeUsersService) PhoneNumberBanned(_ context.Context, userID int64) (bool, error) {
+	_, ok := f.users[userID]
+	if !ok {
+		return false, domain.ErrUserNotFound
+	}
+	return f.phoneBanned[userID], nil
+}
+
+// PhoneNumberBannedByPhone — auth-путь (по номеру).
+func (f *fakeUsersService) PhoneNumberBannedByPhone(_ context.Context, phone string) (bool, error) {
+	if phone == "" {
+		return false, nil
+	}
+	for id, banned := range f.phoneBanned {
+		if !banned {
+			continue
+		}
+		if u, ok := f.users[id]; ok && u.Phone == phone {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// SetPhoneNumberBanned выставляет/снимает блокировку входа по номеру.
+func (f *fakeUsersService) SetPhoneNumberBanned(_ context.Context, userID int64, banned bool) error {
+	_, ok := f.users[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	if f.phoneBanned == nil {
+		f.phoneBanned = make(map[int64]bool)
+	}
+	f.phoneBanned[userID] = banned
 	return nil
 }
 

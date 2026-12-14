@@ -879,6 +879,9 @@ func run(logger *zap.Logger) error {
 		Commands:      adminStore,
 		Restrictions:  adminStore,
 		OfficialGifts: officialgifts.New(cfg.OfficialGiftsDir),
+		// Раунд 68: белый список апелляции замороженных аккаунтов (.env
+		// TELESRV_FREEZE_ALLOWED_PEER_IDS; 777000 добавляется сервисом).
+		FreezeAllowedPeerIDs: cfg.FreezeAllowedPeerIDs,
 	})
 	go maintenance.NewRetentionWorker(dispatchOutboxStore, tempAuthKeyStore, logger.Named("maintenance").Named("retention"),
 		cfg.UpdateEventRetention,
@@ -1326,6 +1329,10 @@ func run(logger *zap.Logger) error {
 		appUpdateResolver = client
 	}
 	router := rpc.New(rpc.Config{
+		// Раунд 68: document id custom-эмодзи значка заморозки (кастомная
+		// верификация от 777000); .env TELESRV_FREEZE_BADGE_DOCUMENT_ID,
+		// дефолт — снежинка 5431895003821513760.
+		FreezeBadgeDocumentID:    cfg.FreezeBadgeDocumentID,
 		DC:                       cfg.DC,
 		DefaultCountryCode:       cfg.DefaultCountryCode,
 		IP:                       cfg.AdvertiseIP,

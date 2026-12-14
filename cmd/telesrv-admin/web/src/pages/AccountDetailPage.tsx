@@ -24,6 +24,9 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
   const [giftcodeSender, setGiftcodeSender] = useState("777000");
   const [freezeUntil, setFreezeUntil] = useState(() => toDateTimeLocal(new Date(Date.now() + 7 * 86400_000)));
   const [freezeAppealURL, setFreezeAppealURL] = useState("");
+  const [freezeResetSessions, setFreezeResetSessions] = useState(false);
+  const [freezeBlockPhoneLogin, setFreezeBlockPhoneLogin] = useState(false);
+  const [freezeShowBadge, setFreezeShowBadge] = useState(true);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [avatarRefresh, setAvatarRefresh] = useState(0);
 
@@ -38,6 +41,10 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
           setFreezeUntil(toDateTimeLocal(new Date(next.Restriction.Until)));
         }
         setFreezeAppealURL(next.Restriction.AppealURL || "");
+        // Раунд 68: расширенные параметры заморозки.
+        setFreezeResetSessions(next.Restriction.ResetSessions);
+        setFreezeBlockPhoneLogin(next.Restriction.BlockPhoneLogin);
+        setFreezeShowBadge(next.Restriction.ShowBadge);
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -100,6 +107,9 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
               <Summary label={t("account.freezeSince")} value={detail.Restriction.Since ? formatDate(detail.Restriction.Since) : t("common.none")} />
               <Summary label={t("account.freezeUntil")} value={detail.Restriction.Until ? formatDate(detail.Restriction.Until) : t("common.none")} />
               <Summary label={t("account.freezeAppealURL")} value={detail.Restriction.AppealURL || t("common.none")} />
+              <Summary label={t("account.freezeResetSessions")} value={detail.Restriction.Frozen ? (detail.Restriction.ResetSessions ? t("common.yes") : t("common.no")) : t("common.none")} />
+              <Summary label={t("account.freezeBlockPhoneLogin")} value={detail.Restriction.Frozen ? (detail.Restriction.BlockPhoneLogin ? t("common.yes") : t("common.no")) : t("common.none")} />
+              <Summary label={t("account.freezeShowBadge")} value={detail.Restriction.Frozen ? (detail.Restriction.ShowBadge ? t("common.yes") : t("common.no")) : t("common.none")} />
               <Summary label={t("account.createdAt")} value={formatDate(account.CreatedAt) || "-"} />
             </div>
             {detail.About && <p className="about-text">{detail.About}</p>}
@@ -135,6 +145,24 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 placeholder="https://..."
               />
             </label>
+            <label className="gift-switch">
+              <input type="checkbox" checked={freezeResetSessions}
+                onChange={(event) => setFreezeResetSessions(event.target.checked)} />
+              <span className="gift-switch-track"><span></span></span>
+              <span>{t("account.freezeResetSessions")}</span>
+            </label>
+            <label className="gift-switch">
+              <input type="checkbox" checked={freezeBlockPhoneLogin}
+                onChange={(event) => setFreezeBlockPhoneLogin(event.target.checked)} />
+              <span className="gift-switch-track"><span></span></span>
+              <span>{t("account.freezeBlockPhoneLogin")}</span>
+            </label>
+            <label className="gift-switch">
+              <input type="checkbox" checked={freezeShowBadge}
+                onChange={(event) => setFreezeShowBadge(event.target.checked)} />
+              <span className="gift-switch-track"><span></span></span>
+              <span>{t("account.freezeShowBadge")}</span>
+            </label>
             <ActionButton
               label={account.Frozen ? t("account.updateFreeze") : t("account.freezeAccount")}
               icon={<CircleAlert size={15} />}
@@ -143,7 +171,10 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 user_id: account.ID,
                 frozen: true,
                 freeze_until: new Date(freezeUntil).toISOString(),
-                freeze_appeal_url: freezeAppealURL.trim()
+                freeze_appeal_url: freezeAppealURL.trim(),
+                reset_sessions: freezeResetSessions,
+                block_phone_login: freezeBlockPhoneLogin,
+                show_badge: freezeShowBadge
               })}
               onDone={load}
             />

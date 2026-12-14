@@ -84,9 +84,25 @@ func TestFrozenMethodGateIsReadOnlyAndFailsClosed(t *testing.T) {
 		"phone.saveCallDebug":              false,
 		"phone.sendSignalingData":          false,
 		"phone.setCallRating":              false,
-		"messages.sendMessage":             true,
+		// Раунд 68: приватные отправки исключены из blanket-шлюза — цель
+		// проверяет app/messages через CanSendMessagesTo (белый список
+		// апелляции: 777000/спам-бот, сервисные и support-аккаунты).
+		"messages.sendMessage":             false,
+		"messages.sendMedia":               false,
+		"messages.sendMultiMedia":          false,
 		"messages.editMessage":             true,
+		// Раунд 68: удаление сообщений и списки подарков/вариантов покупки
+		// заблокированы явно (read-префиксные методы покупок/подарков).
 		"messages.deleteHistory":           true,
+		"messages.deleteMessages":          true,
+		"messages.deleteScheduledMessages": true,
+		"payments.getSavedStarGifts":       true,
+		"payments.getStarGiftCollections":  true,
+		"payments.getStarsTopupOptions":    true,
+		"payments.getStarsGiftOptions":     true,
+		"payments.getStarsGiveawayOptions": true,
+		"payments.getPremiumGiftCodeOptions": true,
+		"payments.canPurchaseStore":        true,
 		"messages.forwardMessages":         true,
 		"messages.sendReaction":            true,
 		"channels.joinChannel":             true,
@@ -289,13 +305,16 @@ func TestFrozenMethodGateIsUserScopedAcrossSessionsAndUnfreezesImmediately(t *te
 	router := &Router{deps: Deps{AccountFreeze: provider}}
 
 	// Separate MTProto sessions for one user share the same durable account fact.
+	// Раунд 68: messages.sendMessage исключён из blanket-шлюза (цель проверяет
+	// app/messages через CanSendMessagesTo) — инвариант сессий проверяем на
+	// всё ещё blanket-запрещённом методе.
 	for _, sessionID := range []int64{11, 22} {
 		ctx := WithSessionID(WithUserID(context.Background(), frozenUser), sessionID)
-		if err := router.checkFrozenRPC(ctx, "messages.sendMessage"); !tgerr.Is(err, "FROZEN_METHOD_INVALID") {
+		if err := router.checkFrozenRPC(ctx, "messages.forwardMessages"); !tgerr.Is(err, "FROZEN_METHOD_INVALID") {
 			t.Fatalf("session %d err = %v, want FROZEN_METHOD_INVALID", sessionID, err)
 		}
 	}
-	if err := router.checkFrozenRPC(WithUserID(context.Background(), otherUser), "messages.sendMessage"); err != nil {
+	if err := router.checkFrozenRPC(WithUserID(context.Background(), otherUser), "messages.forwardMessages"); err != nil {
 		t.Fatalf("other user was gated: %v", err)
 	}
 
@@ -304,9 +323,15 @@ func TestFrozenMethodGateIsUserScopedAcrossSessionsAndUnfreezesImmediately(t *te
 	delete(provider.items, frozenUser)
 	for _, sessionID := range []int64{11, 22} {
 		ctx := WithSessionID(WithUserID(context.Background(), frozenUser), sessionID)
-		if err := router.checkFrozenRPC(ctx, "messages.sendMessage"); err != nil {
+		if err := router.checkFrozenRPC(ctx, "messages.forwardMessages"); err != nil {
 			t.Fatalf("session %d remained gated after unfreeze: %v", sessionID, err)
 		}
+	}
+
+	// Раунд 68: отправка замороженного проходит RPC-шлюз (ответственность за
+	// цель — в app/messages), поэтому blanket-гейт её не блокирует.
+	if err := router.checkFrozenRPC(WithSessionID(WithUserID(context.Background(), frozenUser), 11), "messages.sendMessage"); err != nil {
+		t.Fatalf("frozen send blocked by blanket gate: %v", err)
 	}
 }
 
@@ -326,17 +351,23 @@ func TestFrozenMethodGateReturns420BeforeLayerHandler(t *testing.T) {
 				zaptest.NewLogger(t),
 				clock.System,
 			)
-			body := encodeExactLayerRPC(t, profile, &tg.MessagesSendMessageRequest{
-				Peer:     &tg.InputPeerSelf{},
-				Message:  "must not reach handler",
-				RandomID: 1,
+			// Раунд 68: blanket-шлюз по-прежнему обязан возвращать 420 ДО
+			// хендлера; для этого выбран messages.forwardMessages —
+			// мутация без специального исключения. Отправка
+			// (messages.sendMessage) проверяется отдельно ниже: она
+			// проходит шлюз и проверяется на цели в app/messages.
+			body := encodeExactLayerRPC(t, profile, &tg.MessagesForwardMessagesRequest{
+				FromPeer: &tg.InputPeerSelf{},
+				ID:       []int{1},
+				RandomID: []int64{1},
+				ToPeer:   &tg.InputPeerSelf{},
 			})
 			admitted, err := router.AdmitLayer(profile, &body, tlprofile.Limits{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, method, err := router.DispatchAdmitted(WithUserID(context.Background(), userID), [8]byte{1}, 10, 0, 1, admitted)
-			if method != "messages.sendMessage" || !tgerr.Is(err, "FROZEN_METHOD_INVALID") {
+			if method != "messages.forwardMessages" || !tgerr.Is(err, "FROZEN_METHOD_INVALID") {
 				t.Fatalf("DispatchAdmitted = method:%q err:%v", method, err)
 			}
 			rpcErr, ok := tgerr.As(err)
@@ -359,10 +390,11 @@ func TestFrozenMethodGateReturns420BeforeLegacyHandler(t *testing.T) {
 		zaptest.NewLogger(t),
 		clock.System,
 	)
-	request := &tg.MessagesSendMessageRequest{
-		Peer:     &tg.InputPeerSelf{},
-		Message:  "must not reach legacy handler",
-		RandomID: 2,
+	request := &tg.MessagesForwardMessagesRequest{
+		FromPeer: &tg.InputPeerSelf{},
+		ID:       []int{1},
+		RandomID: []int64{2},
+		ToPeer:   &tg.InputPeerSelf{},
 	}
 	var body bin.Buffer
 	if err := request.Encode(&body); err != nil {
@@ -441,7 +473,7 @@ func TestFrozenParticipantGateRejectsBeforeCatchupRateLimitWrite(t *testing.T) {
 func TestFrozenGatesFailClosedOnFreezeLookupError(t *testing.T) {
 	provider := &frozenGateFreezeProvider{err: errors.New("database unavailable")}
 	router := &Router{deps: Deps{AccountFreeze: provider}}
-	if err := router.checkFrozenRPC(WithUserID(context.Background(), 1001), "messages.sendMessage"); !tgerr.Is(err, "INTERNAL_SERVER_ERROR") {
+	if err := router.checkFrozenRPC(WithUserID(context.Background(), 1001), "messages.forwardMessages"); !tgerr.Is(err, "INTERNAL_SERVER_ERROR") {
 		t.Fatalf("checkFrozenRPC error = %v, want INTERNAL_SERVER_ERROR", err)
 	}
 }
