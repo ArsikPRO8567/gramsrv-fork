@@ -129,6 +129,14 @@ func (f *fakeAccountLifecycleStore) ExecuteAccountDeletion(_ context.Context, us
 	return domain.AccountDeletionResult{User: u, Changed: true}, nil
 }
 
+func (*fakeAccountLifecycleStore) ExecuteOperatorAccountDeletion(context.Context, int64, string, bool, time.Time) (domain.AccountDeletionResult, error) {
+	return domain.AccountDeletionResult{}, domain.ErrAccountDeletionForbidden
+}
+
+func (*fakeAccountLifecycleStore) RestoreAccount(context.Context, int64, time.Time) (domain.User, error) {
+	return domain.User{}, domain.ErrAccountDeletionForbidden
+}
+
 func (f *fakeAccountLifecycleStore) CancelAccountDeletion(_ context.Context, userID int64, digest [32]byte, _ time.Time) ([]domain.Authorization, error) {
 	if f.pending == nil || f.pending.UserID != userID || f.pending.ConfirmHashDigest != digest {
 		return nil, domain.ErrAccountDeletionHashInvalid

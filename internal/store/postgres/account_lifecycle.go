@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"telesrv/internal/domain"
@@ -157,6 +158,21 @@ func (s *AccountLifecycleStore) ExecuteAccountDeletion(ctx context.Context, user
 	if !due {
 		return domain.AccountDeletionResult{User: u, Changed: false}, nil
 	}
+	// Раунд 70: удаление по истечении заморозки (и ручное удаление из
+	// панели) — восстанавливающее: профиль сохраняется в строке users,
+	// чтобы панель могла вернуть аккаунт командой account.restore.
+	// Сессии сбрасываются по разовой настройке удаления (для freeze_expiry
+	// это account_restrictions.reset_sessions заморозки). Подарки, офферы
+	// маркетплейса и балансы не уничтожаются.
+	if source == domain.AccountDeletionFreezeExpiry || source == domain.AccountDeletionAdminDelete {
+		var storedResetSessions bool
+		if err := tx.QueryRow(ctx,
+			`SELECT COALESCE(reset_sessions, false) FROM account_restrictions WHERE user_id = $1 FOR UPDATE`, userID,
+		).Scan(&storedResetSessions); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return domain.AccountDeletionResult{}, fmt.Errorf("load freeze deletion reset sessions: %w", err)
+		}
+		return s.executeRestorableAccountDeletion(ctx, tx, userID, source, reason, storedResetSessions, now)
+	}
 	if err := enqueueAccountDeletionNotifications(ctx, tx, userID); err != nil {
 		return domain.AccountDeletionResult{}, err
 	}
@@ -206,6 +222,336 @@ WHERE user_id = $1 AND state = 'pending'`, userID, now); err != nil {
 		return domain.AccountDeletionResult{}, fmt.Errorf("commit execute account deletion: %w", err)
 	}
 	return domain.AccountDeletionResult{User: u, Changed: true, RevokedAuthorizations: revoked}, nil
+}
+
+// ExecuteOperatorAccountDeletion (раунд 70) — ручное удаление аккаунта
+// оператором из панели (источник admin_delete). Выполняется тем же
+// восстанавливающим путём, что и удаление по истечении заморозки: имя,
+// фамилия, описание, Premium, emoji-статус и обои-подарок сохраняются в
+// строке users, аккаунт можно вернуть командой RestoreAccount. resetSessions
+// — разовая настройка момента удаления: true терминирует все сессии
+// (аккаунт полностью недоступен), false оставляет сессии жить в режиме
+// «только сохранённые чаты и избранное» (DELETED_METHOD_INVALID на все
+// прочие методы).
+func (s *AccountLifecycleStore) ExecuteOperatorAccountDeletion(ctx context.Context, userID int64, reason string, resetSessions bool, now time.Time) (domain.AccountDeletionResult, error) {
+	if s == nil || s.pool == nil || userID == 0 || now.IsZero() {
+		return domain.AccountDeletionResult{}, domain.ErrAccountDeletionForbidden
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("begin operator account deletion: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockUsersForUpdate(ctx, tx, userID); err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("lock operator deletion user: %w", err)
+	}
+	var lockedID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.AccountDeletionResult{}, domain.ErrUserNotFound
+		}
+		return domain.AccountDeletionResult{}, fmt.Errorf("lock operator deletion row: %w", err)
+	}
+	u, found, err := NewUserStore(tx).ByID(ctx, userID)
+	if err != nil {
+		return domain.AccountDeletionResult{}, err
+	}
+	if !found {
+		return domain.AccountDeletionResult{}, domain.ErrUserNotFound
+	}
+	if u.Deleted {
+		return domain.AccountDeletionResult{User: u, Changed: false}, nil
+	}
+	if u.Bot || domain.IsSystemUserID(u.ID) {
+		return domain.AccountDeletionResult{}, domain.ErrAccountDeletionForbidden
+	}
+	return s.executeRestorableAccountDeletion(ctx, tx, userID, domain.AccountDeletionAdminDelete, reason, resetSessions, now)
+}
+
+// executeRestorableAccountDeletion — общий восстанавливающий путь удаления
+// (freeze_expiry и admin_delete, раунд 70). Отличия от полного
+// tombstone-пути:
+//   - first_name/last_name/about/premium_expires_at/emoji_status_* сохраняются
+//     (восстановление аккаунта возвращает профиль);
+//   - номер телефона стирается только когда users.phone_number_banned=false —
+//     заблокированный номер остаётся в строке с флагом (PHONE_NUMBER_BANNED);
+//   - юзернейм освобождается только когда users.username_banned=false —
+//     заблокированный остаётся в строке и в peer_usernames (нельзя открыть
+//     аккаунт по нему и занять);
+//   - сессии терминируются только по разовой настройке reset_sessions;
+//   - подарки (включая обои-подарок), листинги маркетплейса и балансы
+//     сохраняются: выставленные на продажу подарки удалённого аккаунта
+//     остаются покупаемыми;
+//   - support/verified снимаются, кастомная верификация отзывается,
+//     scam/fake сохраняются;
+//   - account_restrictions.frozen=false — заморозка закончилась удалением,
+//     значок заморозки больше не проецируется.
+func (s *AccountLifecycleStore) executeRestorableAccountDeletion(ctx context.Context, tx pgx.Tx, userID int64, source domain.AccountDeletionSource, reason string, resetSessions bool, now time.Time) (domain.AccountDeletionResult, error) {
+	if err := enqueueAccountDeletionNotifications(ctx, tx, userID); err != nil {
+		return domain.AccountDeletionResult{}, err
+	}
+	if err := settleFreezeDeletedAccountFinancialState(ctx, tx, userID, now); err != nil {
+		return domain.AccountDeletionResult{}, err
+	}
+	var revoked []domain.Authorization
+	if resetSessions {
+		var err error
+		revoked, err = revokeByUserExceptTx(ctx, tx, userID, 0)
+		if err != nil {
+			return domain.AccountDeletionResult{}, fmt.Errorf("revoke deleted account authorizations: %w", err)
+		}
+	}
+	reason = strings.TrimSpace(reason)
+	reason = truncateUTF8Bytes(reason, 1024)
+	// Профиль (имя, фамилия, описание, Premium, emoji-статус) сохраняется
+	// для восстановления; номер/юзернейм стираются по флагам блокировки;
+	// verified/support снимаются; scam/fake не трогаются; цвета, день
+	// рождения и личный канал очищаются (в список сохранения не входят).
+	if _, err := tx.Exec(ctx, `
+UPDATE users SET
+  phone = CASE WHEN phone_number_banned THEN phone ELSE '' END,
+  username = CASE WHEN username_banned THEN username ELSE '' END,
+  verified = false, support = false, last_seen_at = 0,
+  color_set = false, color = 0, color_background_emoji_id = 0,
+  profile_color_set = false, profile_color = 0, profile_color_background_emoji_id = 0,
+  birthday_day = 0, birthday_month = 0, birthday_year = 0, personal_channel_id = 0,
+  deleted_at = $2, deletion_source = $3, deletion_reason = $4,
+  account_delete_at = NULL, updated_at = $2
+WHERE id = $1 AND deleted_at IS NULL`, userID, now, string(source), reason); err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("write restorable deleted account tombstone: %w", err)
+	}
+	// Кастомная верификация отзывается при удалении («теряет все метки»);
+	// scam/fake — флаги строки users, остаются как были. Для отладки метки,
+	// выставленные удалённому аккаунту правкой БД позже, корректно
+	// проецируются клиентом (tombstone несёт verified/scam/fake/support).
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM custom_verifications WHERE peer_type = 'user' AND peer_id = $1`, userID); err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("revoke deleted account custom verifications: %w", err)
+	}
+	// Заморозка закончилась удалением: снимаем frozen (значок заморозки и
+	// белый список апелляции больше не действуют), срок оставляем в
+	// качестве аудита. Панель показывает «Удалён» поверх заморозки.
+	if _, err := tx.Exec(ctx, `
+UPDATE account_restrictions
+SET frozen = false, version = version + 1, updated_at = $2
+WHERE user_id = $1 AND frozen = true`, userID, now); err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("close deleted account freeze: %w", err)
+	}
+	if err := bumpAccountVisibilityTx(ctx, tx, userID); err != nil {
+		return domain.AccountDeletionResult{}, err
+	}
+	u, found, err := NewUserStore(tx).ByID(ctx, userID)
+	if err != nil || !found {
+		if err == nil {
+			err = domain.ErrUserNotFound
+		}
+		return domain.AccountDeletionResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("commit restorable account deletion: %w", err)
+	}
+	return domain.AccountDeletionResult{User: u, Changed: true, RevokedAuthorizations: revoked}, nil
+}
+
+// RestoreAccount (раунд 70) — восстановление удалённого аккаунта из панели
+// (команда account.restore). Tombstone снимается целиком: сохранённые имя,
+// фамилия, описание, Premium, emoji-статус и обои-подарок возвращаются сами.
+// Заблокированный номер разбанивается, заблокированный юзернейм освобождается
+// (становится доступным владельцу). Заморозка остаётся снятой.
+func (s *AccountLifecycleStore) RestoreAccount(ctx context.Context, userID int64, now time.Time) (domain.User, error) {
+	if s == nil || s.pool == nil || userID == 0 || now.IsZero() {
+		return domain.User{}, domain.ErrAccountDeletionForbidden
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return domain.User{}, fmt.Errorf("begin account restore: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockUsersForUpdate(ctx, tx, userID); err != nil {
+		return domain.User{}, fmt.Errorf("lock account restore user: %w", err)
+	}
+	var lockedID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, domain.ErrUserNotFound
+		}
+		return domain.User{}, fmt.Errorf("lock account restore row: %w", err)
+	}
+	var deletedAt pgtype.Timestamptz
+	if err := tx.QueryRow(ctx, `SELECT deleted_at FROM users WHERE id = $1`, userID).Scan(&deletedAt); err != nil {
+		return domain.User{}, fmt.Errorf("load account restore state: %w", err)
+	}
+	if !deletedAt.Valid {
+		return domain.User{}, domain.ErrAccountDeletionNotPending
+	}
+	if _, err := tx.Exec(ctx, `
+UPDATE users SET
+  deleted_at = NULL, deletion_source = '', deletion_reason = '',
+  phone_number_banned = false, username_banned = false, updated_at = $2
+WHERE id = $1 AND deleted_at IS NOT NULL`, userID, now); err != nil {
+		return domain.User{}, fmt.Errorf("restore account tombstone: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+UPDATE account_restrictions
+SET frozen = false, version = version + 1, updated_at = $2
+WHERE user_id = $1 AND frozen = true`, userID, now); err != nil {
+		return domain.User{}, fmt.Errorf("close restored account freeze: %w", err)
+	}
+	if err := bumpAccountVisibilityTx(ctx, tx, userID); err != nil {
+		return domain.User{}, err
+	}
+	u, found, err := NewUserStore(tx).ByID(ctx, userID)
+	if err != nil || !found {
+		if err == nil {
+			err = domain.ErrUserNotFound
+		}
+		return domain.User{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.User{}, fmt.Errorf("commit account restore: %w", err)
+	}
+	return u, nil
+}
+
+// bumpAccountVisibilityTx — общий хвост read-model инвалидации визуального
+// состояния аккаунта (тот же спайн, что у SetAccountFreeze). Вызывается
+// внутри транзакции: NOTIFY уходит после коммита.
+func bumpAccountVisibilityTx(ctx context.Context, tx pgx.Tx, userID int64) error {
+	if _, err := tx.Exec(ctx, `SELECT telesrv_bump_contact_accounts_for_user($1)`, userID); err != nil {
+		return fmt.Errorf("bump account contact projections: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT telesrv_bump_private_dialog_light_for_user($1)`, userID); err != nil {
+		return fmt.Errorf("bump account dialog projections: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT telesrv_bump_read_model_version('user_visibility', 0, 'user', $1)`, userID); err != nil {
+		return fmt.Errorf("bump account visibility: %w", err)
+	}
+	return nil
+}
+
+// settleFreezeDeletedAccountFinancialState (раунд 70) — лёгкая финансовая
+// развязка восстанавливающего удаления. В отличие от полного пути
+// (settleDeletedAccountFinancialState) НЕ сжигает подарки и НЕ удаляет
+// листинги: выставленные на продажу подарки удалённого аккаунта остаются
+// покупаемыми, обои-подарок сохраняется. Отменяются только «зависшие»
+// обязательства, которые мёртвый аккаунт никогда не исполнит:
+//   - офферы покупателей на подарки удалённого аккаунта — возврат средств;
+//   - офферы самого удалённого аккаунта — возврат на его сохраняемый баланс;
+//   - активные ставки аукционов — деактивация;
+//   - незавершённые заявки на вывод — закрытие как failed.
+func settleFreezeDeletedAccountFinancialState(ctx context.Context, tx pgx.Tx, userID int64, now time.Time) error {
+	nowUnix := int(now.Unix())
+	rows, err := tx.Query(ctx, `
+SELECT id, buyer_user_id, currency, amount
+FROM star_gift_offers
+WHERE owner_peer_type = 'user' AND owner_peer_id = $1 AND status = 'pending'
+ORDER BY id FOR UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("lock deleted account gift offers: %w", err)
+	}
+	type offer struct {
+		id, buyer, amount int64
+		currency          string
+	}
+	offers := make([]offer, 0)
+	for rows.Next() {
+		var o offer
+		if err := rows.Scan(&o.id, &o.buyer, &o.currency, &o.amount); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan deleted account gift offer: %w", err)
+		}
+		offers = append(offers, o)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, o := range offers {
+		if err := refundDeletedAccountOfferAmount(ctx, tx, o.buyer, o.currency, o.amount, userID, nowUnix); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE star_gift_offers
+SET status = 'cancelled', resolved_at = $2, balance_after = 0
+WHERE id = $1 AND status = 'pending'`, o.id, nowUnix); err != nil {
+			return fmt.Errorf("cancel deleted account gift offer: %w", err)
+		}
+	}
+	// Офферы удалённого аккаунта как покупателя: эскроу возвращается на его
+	// сохраняемый баланс (восстановление возвращает деньги вместе с аккаунтом).
+	buyerRows, err := tx.Query(ctx, `
+SELECT id, currency, amount FROM star_gift_offers
+WHERE buyer_user_id = $1 AND status = 'pending' ORDER BY id FOR UPDATE`, userID)
+	if err != nil {
+		return fmt.Errorf("lock deleted buyer gift offers: %w", err)
+	}
+	buyerOffers := make([]offer, 0)
+	for buyerRows.Next() {
+		var o offer
+		if err := buyerRows.Scan(&o.id, &o.currency, &o.amount); err != nil {
+			buyerRows.Close()
+			return fmt.Errorf("scan deleted buyer gift offer: %w", err)
+		}
+		buyerOffers = append(buyerOffers, o)
+	}
+	if err := buyerRows.Err(); err != nil {
+		buyerRows.Close()
+		return err
+	}
+	buyerRows.Close()
+	for _, o := range buyerOffers {
+		if err := refundDeletedAccountOfferAmount(ctx, tx, userID, o.currency, o.amount, userID, nowUnix); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE star_gift_offers
+SET status = 'cancelled', resolved_at = $2, balance_after = 0
+WHERE id = $1 AND status = 'pending'`, o.id, nowUnix); err != nil {
+			return fmt.Errorf("cancel deleted buyer gift offer: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE star_gift_auction_bids SET active = false, version = version + 1
+WHERE bidder_user_id = $1 AND active = true`, userID); err != nil {
+		return fmt.Errorf("deactivate deleted account auction bids: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE star_gift_withdrawal_requests
+SET status = 'failed', completed_at = $2 WHERE owner_user_id = $1 AND status = 'pending'`, userID, nowUnix); err != nil {
+		return fmt.Errorf("fail deleted account withdrawals: %w", err)
+	}
+	return nil
+}
+
+// refundDeletedAccountOfferAmount возвращает эскроу оффера покупателю
+// (валюта XTR — звёзды, иначе нанотон) с транзакцией «возврат».
+func refundDeletedAccountOfferAmount(ctx context.Context, tx pgx.Tx, buyerUserID int64, currency string, amount int64, ownerUserID int64, nowUnix int) error {
+	if currency == "XTR" {
+		var balance int64
+		if err := tx.QueryRow(ctx, `
+INSERT INTO stars_balances (user_id, balance) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET balance = stars_balances.balance + EXCLUDED.balance, updated_at = now()
+RETURNING balance`, buyerUserID, amount).Scan(&balance); err != nil {
+			return fmt.Errorf("refund deleted account stars offer: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO stars_transactions
+(user_id, peer_type, peer_id, amount, reason, title, description, date, transaction_id, refunded)
+VALUES ($1, 'user', $2, $3, 'gift_offer_refund_account_deleted', 'Gift offer refunded', '', $4, $5, true)`,
+			buyerUserID, ownerUserID, amount, nowUnix, domain.NewStarsTransactionID(false)); err != nil {
+			return fmt.Errorf("record deleted account stars refund: %w", err)
+		}
+		return nil
+	}
+	var balance int64
+	if err := tx.QueryRow(ctx, `
+INSERT INTO ton_balances (user_id, balance_nanoton) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET balance_nanoton = ton_balances.balance_nanoton + EXCLUDED.balance_nanoton, updated_at = now()
+RETURNING balance_nanoton`, buyerUserID, amount).Scan(&balance); err != nil {
+		return fmt.Errorf("refund deleted account TON offer: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO ton_transactions
+(user_id, amount_nanoton, reason, peer_type, peer_id, date, transaction_id, refunded)
+VALUES ($1, $2, 'gift_offer_refund_account_deleted', 'user', $3, $4, $5, true)`, buyerUserID, amount, ownerUserID, nowUnix, domain.NewStarsTransactionID(true)); err != nil {
+		return fmt.Errorf("record deleted account TON refund: %w", err)
+	}
+	return nil
 }
 
 func (s *AccountLifecycleStore) CancelAccountDeletion(ctx context.Context, userID int64, digest [32]byte, now time.Time) ([]domain.Authorization, error) {
@@ -386,7 +732,8 @@ WHERE user_id = $1 AND confirm_hash_digest = $2 AND state = 'pending' FOR UPDATE
 func validAccountDeletionSource(source domain.AccountDeletionSource) bool {
 	switch source {
 	case domain.AccountDeletionManual, domain.AccountDeletionForgotPassword, domain.AccountDeletionTOSDecline,
-		domain.AccountDeletionPasswordResetExpiry, domain.AccountDeletionAccountTTL, domain.AccountDeletionFreezeExpiry:
+		domain.AccountDeletionPasswordResetExpiry, domain.AccountDeletionAccountTTL, domain.AccountDeletionFreezeExpiry,
+		domain.AccountDeletionAdminDelete:
 		return true
 	default:
 		return false
@@ -417,6 +764,10 @@ ORDER BY execute_at, id LIMIT 1 FOR UPDATE`, user.ID, now).Scan(&requestID)
 		return true, nil
 	case domain.AccountDeletionAccountTTL:
 		return !user.AccountDeleteAt.IsZero() && !user.AccountDeleteAt.After(now), nil
+	case domain.AccountDeletionAdminDelete:
+		// Ручное удаление оператором — решение принято вызывающим
+		// (команда панели с аудитом); независимо мутируемого срока нет.
+		return true, nil
 	case domain.AccountDeletionFreezeExpiry:
 		var frozen bool
 		var frozenUntil *time.Time

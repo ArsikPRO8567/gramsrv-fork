@@ -10,7 +10,11 @@ import (
 // tgSelfUser 把 domain.User 转为 self 标记的 tg.User（optional 字段由 Encode 自动 SetFlags）。
 func tgSelfUser(u domain.User) *tg.User {
         if u.Deleted {
-                return &tg.User{ID: u.ID, Deleted: true}
+                // Раунд 70: tombstone несёт операторские метки. При удалении
+                // verified и support снимаются, а scam/fake сохраняются; метки,
+                // выставленные удалённому аккаунту правкой БД для отладки,
+                // корректно проецируются клиентом поверх «Deleted Account».
+                return &tg.User{ID: u.ID, Deleted: true, Verified: u.Verified, Scam: u.Scam, Fake: u.Fake, Support: u.Support}
         }
         out := &tg.User{
                 ID:            u.ID,
@@ -43,7 +47,11 @@ func tgSelfUser(u domain.User) *tg.User {
 
 func tgUser(u domain.User) *tg.User {
         if u.Deleted {
-                return &tg.User{ID: u.ID, Deleted: true}
+                // Раунд 70: tombstone несёт операторские метки. При удалении
+                // verified и support снимаются, а scam/fake сохраняются; метки,
+                // выставленные удалённому аккаунту правкой БД для отладки,
+                // корректно проецируются клиентом поверх «Deleted Account».
+                return &tg.User{ID: u.ID, Deleted: true, Verified: u.Verified, Scam: u.Scam, Fake: u.Fake, Support: u.Support}
         }
         out := &tg.User{
                 ID:            u.ID,

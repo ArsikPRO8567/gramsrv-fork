@@ -461,6 +461,41 @@ func (s *UserStore) SetPhoneNumberBanned(ctx context.Context, userID int64, bann
 	return nil
 }
 
+// UsernameBanned читает флаг username_banned (миграция 0220, раунд 70):
+// юзернейм удалённого аккаунта зарезервирован — открыть аккаунт по нему
+// и занять его новым аккаунтом нельзя. Отсутствие строки = false.
+func (s *UserStore) UsernameBanned(ctx context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	var banned bool
+	if err := s.db.QueryRow(ctx,
+		`SELECT username_banned FROM users WHERE id=$1`, userID).Scan(&banned); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read user username_banned: %w", err)
+	}
+	return banned, nil
+}
+
+// SetUsernameBanned выставляет/снимает резервирование юзернейма (раунд 70).
+// Операторские пути: заморозка с настройкой «заблокировать юзернейм при
+// удалении» (включение), разморозка и восстановление аккаунта (обязательное
+// снятие — юзернейм снова доступен владельцу). Обновлённая проекция
+// инвалидируется вызывающим слоем.
+func (s *UserStore) SetUsernameBanned(ctx context.Context, userID int64, banned bool) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE users SET username_banned=$2, updated_at=now() WHERE id=$1`, userID, banned)
+	if err != nil {
+		return fmt.Errorf("set user username_banned: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
 // Factchecker читает флаг factchecker (миграция 0214, раунд 64): право
 // управлять факт-чеками постов каналов. Ботам дополнительно требуется
 // service_account — правило в users.CanEditFactChecks. Отсутствие строки

@@ -48,6 +48,8 @@ export type RestrictionRow = {
   ResetSessions: boolean;
   BlockPhoneLogin: boolean;
   ShowBadge: boolean;
+  // Раунд 70 (миграция 0220): резервирование юзернейма при удалении.
+  UsernameBanned: boolean;
 };
 
 export type AuthorizationRow = {
@@ -98,6 +100,12 @@ export type AccountDetail = {
   HasRestriction: boolean;
   Authorizations: AuthorizationRow[];
   AuditLogs: AuditLogRow[];
+  // Раунд 70: состояние удаления аккаунта и флаги блокировки
+  // номера/юзернейма (миграция 0220).
+  Deleted: boolean;
+  DeletedAt: number;
+  PhoneNumberBanned: boolean;
+  UsernameBanned: boolean;
 };
 
 export type PremiumPlan = {

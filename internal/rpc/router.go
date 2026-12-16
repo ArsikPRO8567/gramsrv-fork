@@ -226,6 +226,12 @@ type Router struct {
 	transientPrivateBigReactions transientPrivateBigReactionCache
 	accountSettings              *accountSettingsCache
 	accountFreezeWake            chan struct{}
+	// deletedGateMu/deletedGate — гейт удалённого аккаунта (раунд 70,
+	// DELETED_METHOD_INVALID): одноэлементный TTL-кеш признака удаления
+	// последнего вызывателя; сбрасывается воркером удаления и
+	// admin-хуком при восстановлении.
+	deletedGateMu sync.Mutex
+	deletedGate   *deletedGateCache
 	// webPageResolveSem 是链接预览异步解析的并发信号量（有界）：发送后把 pending 占位
 	// 解析为卡片并就地替换。满则丢弃任务（消息留 pending）。nil=未启用（测试可直接调
 	// resolvePendingWebPage 同步验证）。
@@ -789,6 +795,9 @@ func (r *Router) dispatch(ctx context.Context, b *bin.Buffer, depth int, meta *r
 			}
 		}
 		if err := preflightRPCRequest(id, b); err != nil {
+			return nil, err
+		}
+		if err := r.checkDeletedRPC(ctx, tlTypeName(id)); err != nil {
 			return nil, err
 		}
 		if err := r.checkFrozenRPC(ctx, tlTypeName(id)); err != nil {

@@ -8,6 +8,7 @@ import (
 
 	privacyapp "telesrv/internal/app/privacy"
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 	"telesrv/internal/store/memory"
 )
 
@@ -499,4 +500,49 @@ func (c *memoryBaseUserCache) Delete(_ context.Context, ids []int64) error {
 		delete(c.users, id)
 	}
 	return nil
+}
+
+// resolveUsernameFakeStore подставляет удалённый аккаунт с зарезервированным
+// юзернеймом (postgres-поведение: ByUsername возвращает tombstone).
+type resolveUsernameFakeStore struct {
+	store.UserStore
+	viewer      domain.User
+	deletedUser domain.User
+}
+
+func (s *resolveUsernameFakeStore) ByIDs(_ context.Context, ids []int64) ([]domain.User, error) {
+	out := make([]domain.User, 0, len(ids))
+	for _, id := range ids {
+		if id == s.viewer.ID {
+			out = append(out, s.viewer)
+		}
+	}
+	return out, nil
+}
+
+func (s *resolveUsernameFakeStore) ByUsername(_ context.Context, username string) (domain.User, bool, error) {
+	if strings.EqualFold(username, s.deletedUser.Username) {
+		return s.deletedUser, true, nil
+	}
+	return domain.User{}, false, nil
+}
+
+// TestResolveUsernameSkipsDeletedReservedUsername (раунд 70): удалённый
+// аккаунт с username_banned не открывается по юзернейму
+// (contacts.resolveUsername → USERNAME_NOT_OCCUPIED), но имя остаётся
+// занятым — занять его новым аккаунтом нельзя.
+func TestResolveUsernameSkipsDeletedReservedUsername(t *testing.T) {
+	ctx := context.Background()
+	viewer := domain.User{ID: 10, FirstName: "Viewer"}
+	reserved := domain.User{ID: 11, FirstName: "Deleted", Username: "reserved_name", Deleted: true, DeletedAt: 1_800_000_000}
+	users := &resolveUsernameFakeStore{viewer: viewer, deletedUser: reserved}
+	svc := NewService(users)
+
+	got, found, err := svc.ResolveUsername(ctx, viewer.ID, "reserved_name")
+	if err != nil || found || got.ID != 0 {
+		t.Fatalf("ResolveUsername deleted = user %+v found %v err %v, want not found", got, found, err)
+	}
+	if ok, err := svc.CheckUsername(ctx, viewer.ID, "reserved_name"); err != nil || ok {
+		t.Fatalf("CheckUsername reserved = ok %v err %v, want occupied", ok, err)
+	}
 }

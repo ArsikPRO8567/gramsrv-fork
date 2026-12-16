@@ -24,9 +24,17 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
   const [giftcodeSender, setGiftcodeSender] = useState("777000");
   const [freezeUntil, setFreezeUntil] = useState(() => toDateTimeLocal(new Date(Date.now() + 7 * 86400_000)));
   const [freezeAppealURL, setFreezeAppealURL] = useState("");
-  const [freezeResetSessions, setFreezeResetSessions] = useState(false);
+  // Раунд 70: тумблер сброса сессий по умолчанию включён — он управляет и
+  // заморозкой, и автоматическим удалением по дате (разовая настройка
+  // deletion'а берётся из этого же флага заморозки).
+  const [freezeResetSessions, setFreezeResetSessions] = useState(true);
   const [freezeBlockPhoneLogin, setFreezeBlockPhoneLogin] = useState(false);
   const [freezeShowBadge, setFreezeShowBadge] = useState(true);
+  // Раунд 70: резервирование юзернейма при удалении (миграция 0220).
+  const [freezeUsernameBanned, setFreezeUsernameBanned] = useState(false);
+  // Раунд 70: разовая настройка удаления — сбрасывать ли сессии
+  // (по умолчанию включена: аккаунт после удаления полностью недоступен).
+  const [deleteResetSessions, setDeleteResetSessions] = useState(true);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [avatarRefresh, setAvatarRefresh] = useState(0);
 
@@ -46,6 +54,8 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
         setFreezeBlockPhoneLogin(next.Restriction.BlockPhoneLogin);
         setFreezeShowBadge(next.Restriction.ShowBadge);
       }
+      // Раунд 70: флаг резерва юзернейма живёт в users (миграция 0220).
+      setFreezeUsernameBanned(next.UsernameBanned);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -91,7 +101,7 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 {account.PremiumUntil > 0 ? <Badge tone="good">{t("account.premium")}</Badge> : <Badge>{t("account.notPremium")}</Badge>}
                 {detail.Verified ? <Badge tone="good">{t("common.verified")}</Badge> : <Badge>{t("account.notVerified")}</Badge>}
                 <ScamFakeBadges scam={detail.Scam} fake={detail.Fake} />
-                {account.Frozen ? <Badge tone="danger">{t("account.accountFrozen")}</Badge> : <Badge>{t("account.accountActive")}</Badge>}
+                {detail.Deleted ? <Badge tone="danger">{t("account.accountDeleted")}</Badge> : account.Frozen ? <Badge tone="danger">{t("account.accountFrozen")}</Badge> : <Badge>{t("account.accountActive")}</Badge>}
               </div>
             </section>
             <div className="summary-grid">
@@ -110,6 +120,9 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
               <Summary label={t("account.freezeResetSessions")} value={detail.Restriction.Frozen ? (detail.Restriction.ResetSessions ? t("common.yes") : t("common.no")) : t("common.none")} />
               <Summary label={t("account.freezeBlockPhoneLogin")} value={detail.Restriction.Frozen ? (detail.Restriction.BlockPhoneLogin ? t("common.yes") : t("common.no")) : t("common.none")} />
               <Summary label={t("account.freezeShowBadge")} value={detail.Restriction.Frozen ? (detail.Restriction.ShowBadge ? t("common.yes") : t("common.no")) : t("common.none")} />
+              <Summary label={t("account.usernameBanned")} value={detail.UsernameBanned ? t("common.yes") : t("common.no")} />
+              <Summary label={t("account.phoneNumberBanned")} value={detail.PhoneNumberBanned ? t("common.yes") : t("common.no")} />
+              {detail.Deleted && <Summary label={t("account.deletedAt")} value={detail.DeletedAt > 0 ? formatUnix(detail.DeletedAt) : "-"} />}
               <Summary label={t("account.createdAt")} value={formatDate(account.CreatedAt) || "-"} />
             </div>
             {detail.About && <p className="about-text">{detail.About}</p>}
@@ -163,6 +176,12 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
               <span className="gift-switch-track"><span></span></span>
               <span>{t("account.freezeShowBadge")}</span>
             </label>
+            <label className="gift-switch">
+              <input type="checkbox" checked={freezeUsernameBanned}
+                onChange={(event) => setFreezeUsernameBanned(event.target.checked)} />
+              <span className="gift-switch-track"><span></span></span>
+              <span>{t("account.usernameBanned")}</span>
+            </label>
             <ActionButton
               label={account.Frozen ? t("account.updateFreeze") : t("account.freezeAccount")}
               icon={<CircleAlert size={15} />}
@@ -174,7 +193,8 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 freeze_appeal_url: freezeAppealURL.trim(),
                 reset_sessions: freezeResetSessions,
                 block_phone_login: freezeBlockPhoneLogin,
-                show_badge: freezeShowBadge
+                show_badge: freezeShowBadge,
+                username_banned: freezeUsernameBanned
               })}
               onDone={load}
             />
@@ -186,6 +206,32 @@ export function AccountDetailPage({ id, navigate }: { id: number; navigate: Navi
                 payload={() => ({ user_id: account.ID, frozen: false })}
                 onDone={load}
               />
+            )}
+            {detail.Deleted ? (
+              <ActionButton
+                label={t("account.restoreAccount")}
+                icon={<CircleAlert size={15} />}
+                path="/api/actions/restore-account"
+                payload={() => ({ user_id: account.ID })}
+                onDone={load}
+              />
+            ) : (
+              <>
+                <label className="gift-switch">
+                  <input type="checkbox" checked={deleteResetSessions}
+                    onChange={(event) => setDeleteResetSessions(event.target.checked)} />
+                  <span className="gift-switch-track"><span></span></span>
+                  <span>{t("account.deleteResetSessions")}</span>
+                </label>
+                <ActionButton
+                  label={t("account.deleteAccount")}
+                  icon={<CircleAlert size={15} />}
+                  tone="danger"
+                  path="/api/actions/delete-account"
+                  payload={() => ({ user_id: account.ID, reset_sessions: deleteResetSessions })}
+                  onDone={load}
+                />
+              </>
             )}
             <label className="duration-field">
               <span>{t("account.premiumMonths")}</span>

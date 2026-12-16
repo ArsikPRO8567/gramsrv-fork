@@ -788,6 +788,7 @@ type fakeUsersService struct {
 	factcheckers     map[int64]bool
 	smsjobsAvailable map[int64]bool
 	phoneBanned      map[int64]bool
+	usernameBanned   map[int64]bool
 }
 
 func (f *fakeUsersService) AdminUser(_ context.Context, userID int64) (domain.User, bool, error) {
@@ -948,6 +949,20 @@ func (f *fakeUsersService) SetPhoneNumberBanned(_ context.Context, userID int64,
 		f.phoneBanned = make(map[int64]bool)
 	}
 	f.phoneBanned[userID] = banned
+	return nil
+}
+
+// SetUsernameBanned выставляет/снимает резервирование юзернейма
+// (раунд 70, миграция 0220) — паритет с postgres/memory UserStore.
+func (f *fakeUsersService) SetUsernameBanned(_ context.Context, userID int64, banned bool) error {
+	_, ok := f.users[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	if f.usernameBanned == nil {
+		f.usernameBanned = make(map[int64]bool)
+	}
+	f.usernameBanned[userID] = banned
 	return nil
 }
 

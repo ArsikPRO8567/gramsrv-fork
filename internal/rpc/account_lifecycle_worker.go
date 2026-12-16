@@ -56,6 +56,9 @@ func (r *Router) runAccountLifecycleOnce(ctx context.Context, batch int) {
 			continue
 		}
 		r.invalidateRPCProjectionForUser(result.User.ID)
+		// Раунд 70: живые сессии удалённого аккаунта (reset_sessions=false)
+		// сразу переключаются на гейт DELETED_METHOD_INVALID.
+		r.invalidateDeletedGate(result.User.ID)
 		r.finishDeletedAccountAuthorizations(context.Background(), result.User.ID, result.RevokedAuthorizations)
 	}
 	if err != nil {

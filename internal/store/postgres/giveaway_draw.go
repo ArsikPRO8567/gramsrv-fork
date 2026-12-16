@@ -308,7 +308,13 @@ SELECT cm.user_id, COALESCE((SELECT cc.iso2 FROM country_codes cc WHERE cc.count
 FROM channel_members cm
 JOIN users u ON u.id = cm.user_id
 WHERE cm.channel_id = $1 AND cm.status = $2 AND cm.role = $3 AND u.deleted_at IS NULL
-  AND u.is_bot = false`,
+  AND u.is_bot = false
+  -- Раунд 70: замороженные аккаунты не участвуют в розыгрышах (как и
+  -- удалённые — они отсекаются u.deleted_at IS NULL), даже если до
+  -- ограничений состояли в канале/группе.
+  AND NOT EXISTS (
+    SELECT 1 FROM account_restrictions ar WHERE ar.user_id = u.id AND ar.frozen
+  )`,
                 channelIDs[0], string(domain.ChannelMemberActive), string(domain.ChannelRoleMember))
         if err != nil {
                 return nil, fmt.Errorf("load giveaway candidates: %w", err)

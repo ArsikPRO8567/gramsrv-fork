@@ -22,6 +22,10 @@ func (r *Router) onPaymentsGetStarGiftCollections(ctx context.Context, req *tg.P
 	if err != nil {
 		return nil, err
 	}
+	// Раунд 70: замороженный/удалённый владелец не отдаёт коллекции подарков.
+	if r.peerGiftsHiddenForOwner(ctx, owner) {
+		return &tg.PaymentsStarGiftCollections{Collections: []tg.StarGiftCollection{}}, nil
+	}
 	if r.deps.Gifts == nil {
 		return &tg.PaymentsStarGiftCollections{Collections: []tg.StarGiftCollection{}}, nil
 	}

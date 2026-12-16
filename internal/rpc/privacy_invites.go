@@ -15,8 +15,32 @@ func (r *Router) filterChatInvitePrivacy(ctx context.Context, inviterUserID int6
 	if len(targetUserIDs) == 0 {
 		return nil, nil, nil
 	}
+	// Раунд 70: удалённые аккаунты не добавляются в чаты/каналы/группы —
+	// приглашённый «Deleted Account» попадает в missing_invitees, остальные
+	// приглашения продолжают исполняться (частичная семантика Telegram).
+	deleted := make(map[int64]bool, len(targetUserIDs))
+	if r.deps.Users != nil {
+		targets, err := r.deps.Users.ByIDs(ctx, inviterUserID, targetUserIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range targets {
+			if t.Deleted {
+				deleted[t.ID] = true
+			}
+		}
+	}
 	if r.deps.Privacy == nil {
-		return append([]int64(nil), targetUserIDs...), nil, nil
+		allowed := make([]int64, 0, len(targetUserIDs))
+		missing := make([]tg.MissingInvitee, 0)
+		for _, targetUserID := range targetUserIDs {
+			if deleted[targetUserID] {
+				missing = append(missing, tg.MissingInvitee{UserID: targetUserID})
+				continue
+			}
+			allowed = append(allowed, targetUserID)
+		}
+		return allowed, missing, nil
 	}
 	visible := make(map[int64]bool, len(targetUserIDs))
 	if batch, ok := r.deps.Privacy.(batchPrivacyEvaluator); ok {
@@ -39,7 +63,7 @@ func (r *Router) filterChatInvitePrivacy(ctx context.Context, inviterUserID int6
 	allowed := make([]int64, 0, len(targetUserIDs))
 	missing := make([]tg.MissingInvitee, 0)
 	for _, targetUserID := range targetUserIDs {
-		if visible[targetUserID] {
+		if visible[targetUserID] && !deleted[targetUserID] {
 			allowed = append(allowed, targetUserID)
 			continue
 		}

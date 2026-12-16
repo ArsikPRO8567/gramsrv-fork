@@ -23,6 +23,12 @@ const (
 	AccountDeletionPasswordResetExpiry AccountDeletionSource = "password_reset_expiry"
 	AccountDeletionAccountTTL          AccountDeletionSource = "account_ttl"
 	AccountDeletionFreezeExpiry        AccountDeletionSource = "freeze_expiry"
+	// AccountDeletionAdminDelete (раунд 70) — ручное удаление аккаунта из
+	// панели (кнопка «Удалить аккаунт»). Выполняется тем же
+	// восстанавливающим путём, что и удаление по истечении заморозки
+	// (freeze_expiry): профиль сохраняется в БД, аккаунт можно вернуть
+	// командой account.restore.
+	AccountDeletionAdminDelete AccountDeletionSource = "admin_delete"
 )
 
 type AccountDeletionRequestState string

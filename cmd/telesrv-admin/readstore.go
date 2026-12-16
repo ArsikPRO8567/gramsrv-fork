@@ -374,6 +374,12 @@ type AccountDetail struct {
 	HasRestriction   bool
 	Authorizations   []AuthorizationRow
 	AuditLogs        []AuditLogRow
+	// Раунд 70: состояние удаления аккаунта и флаги блокировки
+	// номера/юзернейма (миграция 0220).
+	Deleted           bool
+	DeletedAt         int64
+	PhoneNumberBanned bool
+	UsernameBanned    bool
 }
 
 type RestrictionRow struct {
@@ -389,6 +395,8 @@ type RestrictionRow struct {
 	ResetSessions   bool
 	BlockPhoneLogin bool
 	ShowBadge       bool
+	// Раунд 70: резервирование юзернейма при удалении (миграция 0220).
+	UsernameBanned bool
 }
 
 type AuthorizationRow struct {
@@ -1015,6 +1023,9 @@ func (s *readStore) AccountDetail(ctx context.Context, userID int64) (AccountDet
 	err := s.pool.QueryRow(ctx, `
 SELECT u.id, u.phone, u.username, u.first_name, u.last_name, u.created_at, u.updated_at,
         u.about, u.last_seen_at, u.verified, u.scam, u.fake, u.support, u.factchecker, u.smsjobs_available, u.is_bot,
+        u.deleted_at IS NOT NULL,
+        COALESCE(EXTRACT(EPOCH FROM u.deleted_at), 0)::bigint,
+        u.phone_number_banned, u.username_banned,
         COALESCE(r.frozen, false), COALESCE(r.reason, ''),
         COALESCE(EXTRACT(EPOCH FROM u.premium_expires_at), 0)::bigint,
         COALESCE(sb.balance, 0)::bigint, COALESCE(sb.granted, false),
@@ -1029,6 +1040,7 @@ LEFT JOIN peer_usernames p ON p.peer_type = 'user' AND p.peer_id = u.id AND p.ed
 WHERE u.id = $1`, userID).Scan(
 		&out.Account.ID, &out.Account.Phone, &out.Account.Username, &out.Account.FirstName, &out.Account.LastName,
 		&out.Account.CreatedAt, &out.Account.UpdatedAt, &out.About, &out.LastSeenAt, &out.Verified, &out.Scam, &out.Fake, &out.Support, &out.Factchecker, &out.SMSJobsAvailable, &out.Bot,
+		&out.Deleted, &out.DeletedAt, &out.PhoneNumberBanned, &out.UsernameBanned,
 		&out.Account.Frozen, &out.Account.Reason, &out.Account.PremiumUntil, &out.StarsBalance, &out.StarsGranted, &out.LoginEmail, &out.Account.Username,
 		&out.Account.Collectibles,
 	)

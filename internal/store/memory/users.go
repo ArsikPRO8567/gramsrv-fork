@@ -19,7 +19,11 @@ type UserStore struct {
 	// factcheckers — флаг factchecker (миграция 0214, раунд 64);
 	// отсутствие записи = false, как у postgres.
 	factcheckers map[int64]bool
-	phoneBanned   map[int64]bool
+	phoneBanned  map[int64]bool
+	// usernameBanned — флаг username_banned (миграция 0220, раунд 70):
+	// юзернейм удалённого аккаунта зарезервирован (открыть по нему аккаунт
+	// и занять его нельзя). Отсутствие записи = false, как у postgres.
+	usernameBanned map[int64]bool
 	// smsjobsAvailable — флаг участия в peer-to-peer login program
 	// (миграция 0216, раунд 65); отсутствие записи = false, как у postgres.
 	smsjobsAvailable map[int64]bool
@@ -151,7 +155,14 @@ func (s *UserStore) CheckUsername(_ context.Context, userID int64, username stri
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for id, u := range s.byID {
-		if !u.Deleted && strings.ToLower(u.Username) == username && id != userID {
+		if strings.ToLower(u.Username) != username || id == userID {
+			continue
+		}
+		// Активный владелец занимает имя. Удалённый аккаунт занимает имя,
+		// только пока оно зарезервировано (users.username_banned, раунд 70):
+		// незарезервированное имя удалённого аккаунта освобождается для
+		// повторной регистрации, зарезервированное занять нельзя.
+		if !u.Deleted || s.usernameBanned[id] {
 			return false, nil
 		}
 	}
@@ -485,6 +496,32 @@ func (s *UserStore) SetPhoneNumberBanned(_ context.Context, userID int64, banned
 		s.phoneBanned = make(map[int64]bool)
 	}
 	s.phoneBanned[userID] = banned
+	return nil
+}
+
+// UsernameBanned читает флаг username_banned (миграция 0220, раунд 70):
+// юзернейм удалённого аккаунта зарезервирован. Отсутствие записи = false.
+func (s *UserStore) UsernameBanned(_ context.Context, userID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.usernameBanned[userID], nil
+}
+
+// SetUsernameBanned выставляет/снимает резервирование юзернейма.
+// Неизвестный id = domain.ErrUserNotFound.
+func (s *UserStore) SetUsernameBanned(_ context.Context, userID int64, banned bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byID[userID]; !ok {
+		return domain.ErrUserNotFound
+	}
+	if s.usernameBanned == nil {
+		s.usernameBanned = make(map[int64]bool)
+	}
+	s.usernameBanned[userID] = banned
 	return nil
 }
 

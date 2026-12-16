@@ -353,6 +353,50 @@ func (s *Service) ClaimAccountDeletionNotifications(ctx context.Context, now tim
 	return s.lifecycle.ClaimAccountDeletionNotifications(ctx, now, limit, lease)
 }
 
+// DeleteAccountByOperator (раунд 70) — ручное удаление аккаунта оператором
+// из панели (admin service, команда account.delete). Выполняется
+// восстанавливающим путём: профиль сохраняется в БД, аккаунт можно вернуть
+// RestoreAccountByOperator. resetSessions — разовая настройка момента
+// удаления (по умолчанию включена в панели): true терминирует сессии,
+// false оставляет их в режиме «только сохранённые чаты и избранное».
+func (s *Service) DeleteAccountByOperator(ctx context.Context, userID int64, reason string, resetSessions bool, now time.Time) (domain.AccountDeletionResult, error) {
+	if s == nil || s.lifecycle == nil || userID == 0 || now.IsZero() {
+		return domain.AccountDeletionResult{}, domain.ErrAccountDeletionForbidden
+	}
+	reason = strings.TrimSpace(reason)
+	if len(reason) > 1024 {
+		return domain.AccountDeletionResult{}, domain.ErrAccountDeletionForbidden
+	}
+	if reason == "" {
+		reason = "operator panel deletion"
+	}
+	result, err := s.lifecycle.ExecuteOperatorAccountDeletion(ctx, userID, reason, resetSessions, now)
+	if err != nil {
+		return domain.AccountDeletionResult{}, err
+	}
+	if s.userCache != nil {
+		_ = s.userCache.Delete(ctx, []int64{userID})
+	}
+	return result, nil
+}
+
+// RestoreAccountByOperator (раунд 70) — восстановление удалённого аккаунта
+// из панели (команда account.restore): tombstone снимается, заблокированные
+// номер/юзернейм освобождаются, сохранённый профиль возвращается.
+func (s *Service) RestoreAccountByOperator(ctx context.Context, userID int64, now time.Time) (domain.User, error) {
+	if s == nil || s.lifecycle == nil || userID == 0 || now.IsZero() {
+		return domain.User{}, domain.ErrAccountDeletionForbidden
+	}
+	u, err := s.lifecycle.RestoreAccount(ctx, userID, now)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if s.userCache != nil {
+		_ = s.userCache.Delete(ctx, []int64{userID})
+	}
+	return u, nil
+}
+
 func (s *Service) CompleteAccountDeletionNotification(ctx context.Context, id int64, now time.Time) error {
 	if s == nil || s.lifecycle == nil {
 		return nil

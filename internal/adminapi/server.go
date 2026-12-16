@@ -222,6 +222,10 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/accounts/set-frozen", s.authenticated(s.handleSetAccountFrozen))
+	// Раунд 70: ручное удаление аккаунта (восстанавливающий путь) и
+	// восстановление удалённого аккаунта из панели.
+	mux.HandleFunc("POST /v1/accounts/delete-account", s.authenticated(s.handleDeleteAccount))
+	mux.HandleFunc("POST /v1/accounts/restore-account", s.authenticated(s.handleRestoreAccount))
 	mux.HandleFunc("POST /v1/accounts/grant-premium", s.authorized(PermissionPremiumManage, s.handleGrantPremium))
 	mux.HandleFunc("POST /v1/accounts/refund-premium", s.authorized(PermissionPremiumManage, s.handleRefundPremium))
 	mux.HandleFunc("GET /v1/premium/plans", s.authorized(PermissionPremiumManage, s.handlePremiumPlans))
@@ -371,6 +375,42 @@ func (s *Server) handleSetAccountFrozen(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	result, err := s.svc.SetAccountFrozen(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+// operatorAccountAdminService (раунд 70) — optional sub-interface: удаление
+// и восстановление аккаунта доступны, когда backing admin service настроен
+// на lifecycle (production); изолированные сборки отвечают 501.
+type operatorAccountAdminService interface {
+	DeleteAccount(ctx context.Context, req admin.DeleteAccountRequest) (admin.CommandResult, error)
+	RestoreAccount(ctx context.Context, req admin.RestoreAccountRequest) (admin.CommandResult, error)
+}
+
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	service, ok := s.svc.(operatorAccountAdminService)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "operator account lifecycle is not configured")
+		return
+	}
+	var req admin.DeleteAccountRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := service.DeleteAccount(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+func (s *Server) handleRestoreAccount(w http.ResponseWriter, r *http.Request) {
+	service, ok := s.svc.(operatorAccountAdminService)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "operator account lifecycle is not configured")
+		return
+	}
+	var req admin.RestoreAccountRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := service.RestoreAccount(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 

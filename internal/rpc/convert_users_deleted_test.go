@@ -13,18 +13,26 @@ import (
 func TestDeletedUserTLProjectionContainsOnlyTombstoneIdentity(t *testing.T) {
 	u := domain.User{
 		ID: 42, AccessHash: 99, Phone: "secret", FirstName: "Alice", LastName: "Private",
-		Username: "released", About: "hidden", Verified: true, PremiumUntil: 2_000_000_000,
+		Username: "released", About: "hidden", Verified: true, Scam: true, Fake: true, Support: true,
+		PremiumUntil: 2_000_000_000,
 		PhotoID: 123, Deleted: true, DeletedAt: 1_800_000_000,
 	}
 	got := tgUser(u)
 	if got.ID != u.ID || !got.Deleted {
 		t.Fatalf("deleted user = %+v", got)
 	}
-	if got.AccessHash != 0 || got.Phone != "" || got.FirstName != "" || got.LastName != "" || got.Username != "" || got.Verified || got.Premium || got.Photo != nil || got.Status != nil || len(got.Usernames) != 0 {
+	// Раунд 70: tombstone несёт операторские метки — при удалении verified/
+	// support снимаются, а scam/fake сохраняются; метки, выставленные
+	// удалённому аккаунту правкой БД для отладки, проецируются клиентом
+	// поверх «Deleted Account». Профильные данные по-прежнему вырезаны.
+	if got.Verified != u.Verified || got.Scam != u.Scam || got.Fake != u.Fake || got.Support != u.Support {
+		t.Fatalf("deleted user lost operator flags: %+v", got)
+	}
+	if got.AccessHash != 0 || got.Phone != "" || got.FirstName != "" || got.LastName != "" || got.Username != "" || got.Premium || got.Photo != nil || got.Status != nil || len(got.Usernames) != 0 {
 		t.Fatalf("deleted user leaked profile state: %+v", got)
 	}
 	self := tgSelfUser(u)
-	if !self.Deleted || self.Self || self.ID != u.ID {
+	if !self.Deleted || self.Self || self.ID != u.ID || self.Verified != u.Verified {
 		t.Fatalf("deleted self projection = %+v", self)
 	}
 }

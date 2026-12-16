@@ -269,3 +269,50 @@ func TestFreezeAllowedPeersIncludesOfficial(t *testing.T) {
 		t.Fatalf("unfrozen peers = %v err=%v, want nil", peers2, err)
 	}
 }
+
+// TestSetAccountFrozenUsernameBannedSideEffects (раунд 70) — заморозка с
+// «заблокировать юзернейм при удалении» сразу резервирует users.username_banned,
+// разморозка снимает его всегда (юзернейм снова доступен владельцу).
+func TestSetAccountFrozenUsernameBannedSideEffects(t *testing.T) {
+	ctx := context.Background()
+	svc, _, users, _, _ := freezeExtendedService(t)
+
+	exec, err := svc.SetAccountFrozen(ctx, SetAccountFrozenRequest{
+		CommandMeta:    CommandMeta{CommandID: "freeze-username", Actor: "ops", Reason: "spam"},
+		UserID:         1001,
+		Frozen:         true,
+		Until:          fixedNow().Add(24 * time.Hour),
+		AppealURL:      "https://appeals.example.test/1001",
+		UsernameBanned: true,
+	})
+	if err != nil {
+		t.Fatalf("SetAccountFrozen: %v", err)
+	}
+	t.Logf("freeze details: %+v", exec.Details)
+	if !users.usernameBanned[1001] {
+		t.Fatalf("username_banned flag not set at freeze; details=%+v", exec.Details)
+	}
+	// Повторная заморозка без флага НЕ снимает резерв (снимает только разморозка).
+	if _, err := svc.SetAccountFrozen(ctx, SetAccountFrozenRequest{
+		CommandMeta: CommandMeta{CommandID: "freeze-username-2", Actor: "ops", Reason: "spam"},
+		UserID:      1001,
+		Frozen:      true,
+		Until:       fixedNow().Add(48 * time.Hour),
+		AppealURL:   "https://appeals.example.test/1001",
+	}); err != nil {
+		t.Fatalf("refreeze: %v", err)
+	}
+	if !users.usernameBanned[1001] {
+		t.Fatal("refreeze without flag must keep the username reserved")
+	}
+	if _, err := svc.SetAccountFrozen(ctx, SetAccountFrozenRequest{
+		CommandMeta: CommandMeta{CommandID: "unfreeze-username", Actor: "ops", Reason: "appeal upheld"},
+		UserID:      1001,
+		Frozen:      false,
+	}); err != nil {
+		t.Fatalf("unfreeze: %v", err)
+	}
+	if users.usernameBanned[1001] {
+		t.Fatal("unfreeze must release the reserved username")
+	}
+}

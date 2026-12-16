@@ -113,6 +113,9 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/moderation/cases/{id}/decide", s.requireAuthAPI(http.HandlerFunc(s.handleDecideModerationCaseAPI)))
 	mux.Handle("POST /api/moderation/cases/{id}/appeals/{appeal_id}/review", s.requireAuthAPI(http.HandlerFunc(s.handleReviewModerationAppealAPI)))
 	mux.Handle("POST /api/actions/set-frozen", s.requireAuthAPI(http.HandlerFunc(s.handleSetAccountFrozenAPI)))
+	// Раунд 70: ручное удаление (восстанавливающее) и восстановление аккаунта.
+	mux.Handle("POST /api/actions/delete-account", s.requireAuthAPI(http.HandlerFunc(s.handleDeleteAccountAPI)))
+	mux.Handle("POST /api/actions/restore-account", s.requireAuthAPI(http.HandlerFunc(s.handleRestoreAccountAPI)))
 	mux.Handle("POST /api/actions/grant-premium", s.premiumManage(s.handleGrantPremiumAPI))
 	mux.Handle("POST /api/actions/upsert-premium-plan", s.premiumManage(s.handleUpsertPremiumPlanAPI))
 	mux.Handle("POST /api/actions/grant-stars", s.requireAuthAPI(http.HandlerFunc(s.handleGrantStarsAPI)))
@@ -1584,6 +1587,15 @@ type setAccountFrozenAPIRequest struct {
 	Frozen    bool      `json:"frozen"`
 	Until     time.Time `json:"freeze_until"`
 	AppealURL string    `json:"freeze_appeal_url"`
+	// Раунд 68: расширенные параметры заморозки. decodeAction использует
+	// DisallowUnknownFields — без этих полей заморозка из панели падала
+	// ошибкой «json: unknown field "reset_sessions"» (тот же класс бага,
+	// что и «as_giftcode» в раунде 65).
+	ResetSessions   bool  `json:"reset_sessions"`
+	BlockPhoneLogin bool  `json:"block_phone_login"`
+	ShowBadge       *bool `json:"show_badge"`
+	// Раунд 70: резервирование юзернейма при удалении (миграция 0220).
+	UsernameBanned bool `json:"username_banned"`
 }
 
 func (s *server) handleSetAccountFrozenAPI(w http.ResponseWriter, r *http.Request) {
@@ -1592,13 +1604,62 @@ func (s *server) handleSetAccountFrozenAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	req := admin.SetAccountFrozenRequest{
-		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-frozen"),
-		UserID:      body.UserID,
-		Frozen:      body.Frozen,
-		Until:       body.Until,
-		AppealURL:   body.AppealURL,
+		CommandMeta:     s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-frozen"),
+		UserID:          body.UserID,
+		Frozen:          body.Frozen,
+		Until:           body.Until,
+		AppealURL:       body.AppealURL,
+		ResetSessions:   body.ResetSessions,
+		BlockPhoneLogin: body.BlockPhoneLogin,
+		ShowBadge:       body.ShowBadge,
+		UsernameBanned:  body.UsernameBanned,
 	}
 	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/set-frozen", req)
+	writeCommandResultAPI(w, result, err)
+}
+
+type deleteAccountAPIRequest struct {
+	CommandID string `json:"command_id"`
+	Reason    string `json:"reason"`
+	Confirm   bool   `json:"confirm"`
+	UserID    int64  `json:"user_id"`
+	// ResetSessions — разовая настройка момента удаления (панель по
+	// умолчанию включает тумблер). false оставляет сессии удалённого
+	// аккаунта жить в режиме «только сохранённые чаты и избранное».
+	ResetSessions bool `json:"reset_sessions"`
+}
+
+func (s *server) handleDeleteAccountAPI(w http.ResponseWriter, r *http.Request) {
+	var body deleteAccountAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.DeleteAccountRequest{
+		CommandMeta:   s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "delete-account"),
+		UserID:        body.UserID,
+		ResetSessions: body.ResetSessions,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/delete-account", req)
+	writeCommandResultAPI(w, result, err)
+}
+
+type restoreAccountAPIRequest struct {
+	CommandID string `json:"command_id"`
+	Reason    string `json:"reason"`
+	Confirm   bool   `json:"confirm"`
+	UserID    int64  `json:"user_id"`
+}
+
+func (s *server) handleRestoreAccountAPI(w http.ResponseWriter, r *http.Request) {
+	var body restoreAccountAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.RestoreAccountRequest{
+		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "restore-account"),
+		UserID:      body.UserID,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/accounts/restore-account", req)
 	writeCommandResultAPI(w, result, err)
 }
 

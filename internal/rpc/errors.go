@@ -121,6 +121,11 @@ func mediaEmptyErr() error { return tgerr.New(400, "MEDIA_EMPTY") }
 func frozenMethodInvalidErr() error      { return tgerr.New(420, "FROZEN_METHOD_INVALID") }
 func frozenParticipantMissingErr() error { return tgerr.New(400, "FROZEN_PARTICIPANT_MISSING") }
 
+// deletedMethodInvalidErr (раунд 70) — ответ живой сессии удалённого
+// аккаунта на любой метод вне разрешённой поверхности (просмотр сохранённых
+// чатов и избранного). 400 как у BotMethodInvalid: повтор не поможет.
+func deletedMethodInvalidErr() error { return tgerr.New(400, "DELETED_METHOD_INVALID") }
+
 func photoInvalidErr() error { return tgerr.New(400, "PHOTO_INVALID") }
 
 func stickersetInvalidErr() error { return tgerr.New(406, "STICKERSET_INVALID") }

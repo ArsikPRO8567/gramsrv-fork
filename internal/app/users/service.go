@@ -803,6 +803,14 @@ func (s *Service) ResolveUsername(ctx context.Context, currentUserID int64, user
 	if err != nil || !found {
 		return u, found, err
 	}
+	// Раунд 70: удалённый аккаунт с зарезервированным (username_banned)
+	// юзернеймом не открывается по нему — contacts.resolveUsername отвечает
+	// USERNAME_NOT_OCCUPIED, хотя юзернейм остаётся занятым (CheckUsername
+	// видит его через реестр peer_usernames). Зарезервированное имя нельзя
+	// и занять новым аккаунтом.
+	if u.Deleted {
+		return domain.User{}, false, nil
+	}
 	s.putCachedUsers(ctx, u)
 	u, err = s.projectOne(ctx, currentUserID, u)
 	if err != nil {

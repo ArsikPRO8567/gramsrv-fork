@@ -1725,6 +1725,30 @@ func (s *StarGiftLifecycleStore) refundPendingStarGiftOffers(ctx context.Context
 	return nil
 }
 
+// starGiftOwnerInteractionRestricted (раунд 70) — владелец подарка удалён
+// (users.deleted_at) или заморожен (account_restrictions.frozen): делать
+// офферы на его подарки нельзя. Отсутствие строки users трактуется как
+// «ограничений нет» — решает сама транзакция отправки оффера.
+func starGiftOwnerInteractionRestricted(ctx context.Context, tx pgx.Tx, ownerUserID int64) (bool, error) {
+	if ownerUserID <= 0 {
+		return false, nil
+	}
+	var deleted bool
+	var frozen bool
+	err := tx.QueryRow(ctx, `
+SELECT u.deleted_at IS NOT NULL, COALESCE(r.frozen, false)
+FROM users u
+LEFT JOIN account_restrictions r ON r.user_id = u.id
+WHERE u.id = $1`, ownerUserID).Scan(&deleted, &frozen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return deleted || frozen, nil
+}
+
 func (s *StarGiftLifecycleStore) SendStarGiftOffer(ctx context.Context, req domain.StarGiftOfferRequest) (domain.StarGiftOfferResult, error) {
 	if s == nil || s.messages == nil || req.BuyerUserID <= 0 || req.Owner.Type != domain.PeerTypeUser ||
 		req.Owner.ID <= 0 || req.Owner.ID == req.BuyerUserID || strings.TrimSpace(req.Slug) == "" ||
@@ -1757,6 +1781,17 @@ func (s *StarGiftLifecycleStore) SendStarGiftOffer(ctx context.Context, req doma
 			}
 			gift, found, err := NewStarGiftStore(tx).UniqueByID(ctx, unique.ID)
 			if err != nil || !found || gift.Owner != req.Owner || gift.Burned || gift.OwnerAddress != "" || gift.OfferMinStars <= 0 {
+				return domain.ErrStarGiftOfferInvalid
+			}
+			// Раунд 70: офферы в адрес удалённого или замороженного аккаунта
+			// запрещены — другие пользователи не могут делать предложения о
+			// покупке подарков мёртвого аккаунта. Покупка уже выставленных на
+			// продажу подарков (PurchaseResaleStarGift) это не ограничивает.
+			restricted, restrictedErr := starGiftOwnerInteractionRestricted(ctx, tx, req.Owner.ID)
+			if restrictedErr != nil {
+				return restrictedErr
+			}
+			if restricted {
 				return domain.ErrStarGiftOfferInvalid
 			}
 			// Вайтлист disallow_resell (раунд 20): делать офферы на этот

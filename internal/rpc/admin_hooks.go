@@ -55,6 +55,9 @@ func (r *Router) NotifyAccountFreezeChanged(_ context.Context, freeze domain.Acc
 		return nil
 	}
 	r.invalidateRPCProjectionForUser(freeze.UserID)
+	// Раунд 70: заморозка меняется вместе с удалением/восстановлением —
+	// синхронно сбрасываем кеш гейта удалённого аккаунта.
+	r.invalidateDeletedGate(freeze.UserID)
 	if r.accountFreezeWake != nil {
 		select {
 		case r.accountFreezeWake <- struct{}{}:

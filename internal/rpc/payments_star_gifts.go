@@ -1375,6 +1375,10 @@ func (r *Router) onPaymentsGetSavedStarGifts(ctx context.Context, req *tg.Paymen
 	if err != nil {
 		return nil, err
 	}
+	// Раунд 70: замороженный/удалённый владелец не отдаёт список подарков.
+	if r.peerGiftsHiddenForOwner(ctx, owner) {
+		return emptySavedStarGifts(), nil
+	}
 	if r.deps.Gifts == nil {
 		return emptySavedStarGifts(), nil
 	}
@@ -1451,7 +1455,9 @@ func (r *Router) onPaymentsGetSavedStarGift(ctx context.Context, refs []tg.Input
 		if err != nil {
 			return nil, internalErr()
 		}
-		if found && !g.Converted {
+		// Раунд 70: подарки замороженного/удалённого владельца не отдаются
+		// и точечным запросом (payments.getSavedStarGift).
+		if found && !g.Converted && !r.peerGiftsHiddenForOwner(ctx, g.Owner) {
 			if g.Unsaved && !canManageOwner(g.Owner) {
 				continue
 			}
@@ -1892,6 +1898,29 @@ func (r *Router) resolveStarGiftCollectibleAvailability(ctx context.Context, gif
 		return out, nil
 	}
 	return r.deps.Gifts.CollectibleAvailability(ctx, ids)
+}
+
+// peerGiftsHiddenForOwner (раунд 70) — подарки замороженного или удалённого
+// аккаунта вообще не отображаются: заморозка прячет профиль целиком («Deleted Account» со значком),
+// удаление оставляет подарки в БД (включая обои-подарок и выставленные на продажу — их покупка не
+// ограничена), но список полученных подарков профиля не отдаётся никому.
+// Ошибка чтения трактуется как «видны» — проекция не блокирует профиль
+// из-за сбоя хранилища.
+func (r *Router) peerGiftsHiddenForOwner(ctx context.Context, owner domain.Peer) bool {
+	if owner.Type != domain.PeerTypeUser || owner.ID <= 0 {
+		return false
+	}
+	if r.deps.AccountFreeze != nil {
+		if freeze, found, err := r.deps.AccountFreeze.AccountFreeze(ctx, owner.ID); err == nil && found && freeze.Frozen {
+			return true
+		}
+	}
+	if r.deps.Users != nil {
+		if u, found, err := r.deps.Users.ByID(ctx, owner.ID, owner.ID); err == nil && found && u.Deleted {
+			return true
+		}
+	}
+	return false
 }
 
 func emptySavedStarGifts() *tg.PaymentsSavedStarGifts {

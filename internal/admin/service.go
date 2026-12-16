@@ -33,6 +33,11 @@ const (
 	ActionSetVerified       = "account.set_verified"
 	ActionSetUserFlags      = "account.set_flags"
 	ActionSetSupport        = "account.set_support"
+	// ActionDeleteAccount/ActionRestoreAccount — раунд 70: ручное удаление
+	// аккаунта (восстанавливающий путь, профиль сохраняется) и его
+	// восстановление из панели.
+	ActionDeleteAccount     = "account.delete"
+	ActionRestoreAccount    = "account.restore"
 	ActionSetServiceAccount = "account.set_service_account"
 	// ActionSetFactchecker — раунд 64: переключение флага factchecker
 	// (миграция 0214) — право управления факт-чеками постов каналов.
@@ -1174,6 +1179,12 @@ type SetAccountFrozenRequest struct {
 	// от 777000). nil = дефолт true (официальное поведение); явный false
 	// скрывает значок — аккаунт выглядит как «Deleted Account» без значка.
 	ShowBadge *bool `json:"show_badge,omitempty"`
+	// UsernameBanned — «заблокировать ли главный юзернейм при удалении»
+	// (раунд 70, миграция 0220). Включение выставляет users.username_banned
+	// сразу при заморозке: открыть аккаунт по юзернейму и занять его нельзя.
+	// Разморозка снимает флаг всегда. При удалении флаг решает, освободить
+	// юзернейм или оставить зарезервированным.
+	UsernameBanned bool `json:"username_banned,omitempty"`
 }
 
 type GrantPremiumRequest struct {
@@ -1952,6 +1963,15 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 					details["phone_login_blocked"] = true
 				}
 			}
+			if req.UsernameBanned {
+				// Раунд 70: «заблокировать юзернейм при удалении» — резерв
+				// включается сразу при заморозке, снимается разморозкой.
+				if banErr := s.setUsernameBanned(ctx, req.UserID, true); banErr != nil {
+					details["ban_username_error"] = banErr.Error()
+				} else {
+					details["username_banned"] = true
+				}
+			}
 		} else {
 			// Разморозка всегда возвращает возможность входа: снимаем
 			// users.phone_number_banned независимо от того, когда и кем
@@ -1960,6 +1980,13 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 				details["restore_login_error"] = banErr.Error()
 			} else {
 				details["phone_login_restored"] = true
+			}
+			// Раунд 70: разморозка освобождает и юзернейм (users.username_banned
+			// снимается) — аккаунт возвращается вместе с данными.
+			if unbanErr := s.setUsernameBanned(ctx, req.UserID, false); unbanErr != nil {
+				details["restore_username_error"] = unbanErr.Error()
+			} else {
+				details["username_released"] = true
 			}
 		}
 		details["updated_at"] = updated.UpdatedAt.UTC().Format(time.RFC3339)
@@ -2004,6 +2031,168 @@ func (s *Service) setPhoneNumberBanned(ctx context.Context, userID int64, banned
 		return fmt.Errorf("phone ban store is not configured")
 	}
 	return bans.SetPhoneNumberBanned(ctx, userID, banned)
+}
+
+// setUsernameBanned (раунд 70) — включение/снятие резервирования юзернейма
+// через store (users.username_banned). Отсутствие зависимости не блокирует
+// заморозку: детали фиксируются в результате команды.
+func (s *Service) setUsernameBanned(ctx context.Context, userID int64, banned bool) error {
+	if s == nil || s.users == nil {
+		return fmt.Errorf("admin user dependency is not configured")
+	}
+	bans, ok := s.users.(interface {
+		SetUsernameBanned(ctx context.Context, userID int64, banned bool) error
+	})
+	if !ok {
+		return fmt.Errorf("username ban store is not configured")
+	}
+	return bans.SetUsernameBanned(ctx, userID, banned)
+}
+
+// DeleteAccountRequest (раунд 70) — ручное удаление аккаунта из панели.
+type DeleteAccountRequest struct {
+	CommandMeta
+	UserID int64 `json:"user_id"`
+	// ResetSessions — разовая настройка момента удаления (панель по умолчанию
+	// включает тумблер). true терминирует все сессии аккаунта (аккаунт
+	// полностью недоступен); false оставляет сессии жить в режиме «только
+	// сохранённые чаты и избранное» — все прочие методы отвечают
+	// DELETED_METHOD_INVALID.
+	ResetSessions bool `json:"reset_sessions,omitempty"`
+}
+
+// RestoreAccountRequest (раунд 70) — восстановление удалённого аккаунта:
+// tombstone снимается, заблокированные номер/юзернейм освобождаются,
+// сохранённый профиль (имя, фамилия, описание, Premium, emoji-статус,
+// обои-подарок) возвращается.
+type RestoreAccountRequest struct {
+	CommandMeta
+	UserID int64 `json:"user_id"`
+}
+
+// operatorAccountLifecycle — optional мост в app/account.Service
+// (DeleteAccountByOperator/RestoreAccountByOperator); без депов команды
+// отвечают ошибкой конфигурации.
+type operatorAccountLifecycle interface {
+	DeleteAccountByOperator(ctx context.Context, userID int64, reason string, resetSessions bool, now time.Time) (domain.AccountDeletionResult, error)
+	RestoreAccountByOperator(ctx context.Context, userID int64, now time.Time) (domain.User, error)
+}
+
+// DeleteAccount (раунд 70) — ручное удаление аккаунта оператором из панели
+// (ActionDeleteAccount). Выполняется тем же восстанавливающим путём, что и
+// автоматическое удаление по истечении заморозки: имя, фамилия, описание,
+// Premium, emoji-статус и обои-подарок сохраняются в БД; номер телефона
+// стирается только когда users.phone_number_banned=false; юзернейм
+// освобождается только когда users.username_banned=false. verified/support
+// снимаются, кастомная верификация отзывается, scam/fake сохраняются.
+// Подарки и листинги маркетплейса сохраняются: выставленные на продажу
+// подарки удалённого аккаунта остаются покупаемыми.
+func (s *Service) DeleteAccount(ctx context.Context, req DeleteAccountRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if s == nil || s.account == nil {
+		return CommandResult{}, fmt.Errorf("admin account dependency is not configured")
+	}
+	lifecycle, ok := s.account.(operatorAccountLifecycle)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("operator account lifecycle is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionDeleteAccount, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		if req.DryRun {
+			// DryRun не исполняет удаление: только фиксирует текущее состояние.
+			u, found, userErr := s.adminUserIfConfigured(ctx, req.UserID)
+			if userErr != nil {
+				return CommandResult{}, userErr
+			}
+			if !found {
+				return CommandResult{}, domain.ErrUserNotFound
+			}
+			return CommandResult{Message: "dry-run completed", Details: map[string]any{
+				"would_delete":    !u.Deleted,
+				"already_deleted": u.Deleted,
+				"reset_sessions":  req.ResetSessions,
+			}}, nil
+		}
+		result, err := lifecycle.DeleteAccountByOperator(ctx, req.UserID, req.Reason, req.ResetSessions, s.now())
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details := map[string]any{
+			"deleted":        result.User.Deleted,
+			"reset_sessions": req.ResetSessions,
+		}
+		if result.Changed {
+			details["deleted_at"] = result.User.DeletedAt
+			details["deletion_source"] = string(result.User.DeletionSource)
+			if result.User.Username != "" {
+				details["username_reserved"] = true
+			}
+			if result.User.Phone != "" {
+				details["phone_kept_banned"] = true
+			}
+		} else {
+			details["would_change"] = false
+		}
+		// Проекции аккаунта (tombstone) и гейт удалённого аккаунта
+		// инвалидируются через общий спайн уведомлений.
+		if err := s.notifyUserChanged(ctx, result.User); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		if err := s.notifyAccountFreezeChanged(ctx, domain.AccountFreeze{UserID: req.UserID}); err != nil {
+			details["freeze_notify_error"] = err.Error()
+		}
+		return CommandResult{Message: "account deleted", Details: details}, nil
+	})
+}
+
+// RestoreAccount (раунд 70) — восстановление удалённого аккаунта из панели
+// (ActionRestoreAccount). Заблокированный номер разбанивается, заблокированный
+// юзернейм освобождается (становится доступным владельцу), заморозка остаётся
+// снятой. Сессии, сброшенные при удалении, не восстанавливаются — вход заново.
+func (s *Service) RestoreAccount(ctx context.Context, req RestoreAccountRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if s == nil || s.account == nil {
+		return CommandResult{}, fmt.Errorf("admin account dependency is not configured")
+	}
+	lifecycle, ok := s.account.(operatorAccountLifecycle)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("operator account lifecycle is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionRestoreAccount, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		if req.DryRun {
+			// DryRun не исполняет восстановление: только фиксирует текущее состояние.
+			u, found, userErr := s.adminUserIfConfigured(ctx, req.UserID)
+			if userErr != nil {
+				return CommandResult{}, userErr
+			}
+			if !found {
+				return CommandResult{}, domain.ErrUserNotFound
+			}
+			return CommandResult{Message: "dry-run completed", Details: map[string]any{
+				"would_restore":    u.Deleted,
+				"already_restored": !u.Deleted,
+			}}, nil
+		}
+		u, err := lifecycle.RestoreAccountByOperator(ctx, req.UserID, s.now())
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details := map[string]any{
+			"restored":       !u.Deleted,
+			"username":       u.Username,
+			"premium_active": u.PremiumActiveAt(s.now().Unix()),
+		}
+		if err := s.notifyUserChanged(ctx, u); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		if err := s.notifyAccountFreezeChanged(ctx, domain.AccountFreeze{UserID: req.UserID}); err != nil {
+			details["freeze_notify_error"] = err.Error()
+		}
+		return CommandResult{Message: "account restored", Details: details}, nil
+	})
 }
 
 // ApplyAccountFreeze (раунд 68) — мост команд 777000 (/freeze, /unfreeze) в
