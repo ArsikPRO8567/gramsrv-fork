@@ -320,6 +320,24 @@ UPDATE users SET
 WHERE id = $1 AND deleted_at IS NULL`, userID, now, string(source), reason); err != nil {
 		return domain.AccountDeletionResult{}, fmt.Errorf("write restorable deleted account tombstone: %w", err)
 	}
+	// Раунд 71: юзернейм, стираемый из users.username, должен покинуть и
+	// реестр peer_usernames — иначе он остаётся занятым (проверка
+	// доступности читает реестр, а не users.username) и флаг «освободить
+	// юзернейм» не работает. Заблокированный (username_banned=true)
+	// юзернейм остаётся в реестре: открыть по нему аккаунт и занять его
+	// новым нельзя. Коллекционные юзернеймы — отдельные активы, слот
+	// editable их не трогает.
+	var usernameBanned bool
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(username_banned, false) FROM users WHERE id = $1`, userID,
+	).Scan(&usernameBanned); err != nil {
+		return domain.AccountDeletionResult{}, fmt.Errorf("load deleted account username ban: %w", err)
+	}
+	if !usernameBanned {
+		if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, userID, "", ""); err != nil {
+			return domain.AccountDeletionResult{}, fmt.Errorf("release deleted account username: %w", err)
+		}
+	}
 	// Кастомная верификация отзывается при удалении («теряет все метки»);
 	// scam/fake — флаги строки users, остаются как были. Для отладки метки,
 	// выставленные удалённому аккаунту правкой БД позже, корректно
@@ -329,11 +347,15 @@ WHERE id = $1 AND deleted_at IS NULL`, userID, now, string(source), reason); err
 		return domain.AccountDeletionResult{}, fmt.Errorf("revoke deleted account custom verifications: %w", err)
 	}
 	// Заморозка закончилась удалением: снимаем frozen (значок заморозки и
-	// белый список апелляции больше не действуют), срок оставляем в
-	// качестве аудита. Панель показывает «Удалён» поверх заморозки.
+	// белый список апелляции больше не действуют). Шейп-констрейнт
+	// account_restrictions_freeze_shape_check (0088) требует для строки с
+	// frozen=false пустой след заморозки: frozen_since/frozen_until = NULL,
+	// appeal_url = '' — иначе SQLSTATE 23514, тот же класс отказа, что и
+	// users_deletion_state_check. Панель показывает «Удалён» поверх заморозки.
 	if _, err := tx.Exec(ctx, `
 UPDATE account_restrictions
-SET frozen = false, version = version + 1, updated_at = $2
+SET frozen = false, frozen_since = NULL, frozen_until = NULL, appeal_url = '',
+    version = version + 1, updated_at = $2
 WHERE user_id = $1 AND frozen = true`, userID, now); err != nil {
 		return domain.AccountDeletionResult{}, fmt.Errorf("close deleted account freeze: %w", err)
 	}
@@ -393,7 +415,8 @@ WHERE id = $1 AND deleted_at IS NOT NULL`, userID, now); err != nil {
 	}
 	if _, err := tx.Exec(ctx, `
 UPDATE account_restrictions
-SET frozen = false, version = version + 1, updated_at = $2
+SET frozen = false, frozen_since = NULL, frozen_until = NULL, appeal_url = '',
+    version = version + 1, updated_at = $2
 WHERE user_id = $1 AND frozen = true`, userID, now); err != nil {
 		return domain.User{}, fmt.Errorf("close restored account freeze: %w", err)
 	}

@@ -171,6 +171,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 		r.applyStoriesPinnedAvailableToUserFull(ctx, currentUserID, u.ID, &full)
 		r.applyNotifySettingsToUserFull(ctx, currentUserID, u.ID, &full)
 		r.applyBotVerificationToUserFull(ctx, u.ID, &full)
+		r.applyGiftsTabVisibilityToUserFull(ctx, u, &full)
 		r.applyBotRevenueViewToUserFull(ctx, currentUserID, u, &full)
 		applyPrivateContactRestrictionToUserFull(&full, contactRestriction)
 		chats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)
@@ -197,6 +198,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 	// is not baked into the per-(viewer,target) cache, so a revoked badge is gone on
 	// the next response instead of lingering for the cache TTL.
 	r.applyBotVerificationToUserFull(ctx, u.ID, &full)
+	r.applyGiftsTabVisibilityToUserFull(ctx, u, &full)
 	r.applyBotRevenueViewToUserFull(ctx, currentUserID, u, &full)
 	applyPrivateContactRestrictionToUserFull(&full, contactRestriction)
 	chats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)
@@ -416,6 +418,33 @@ func (r *Router) buildUserFullProjection(ctx context.Context, currentUserID int6
 	// overlay 处理（applyPersonalChannelToUserFull），避免烤进 per-(viewer,target) 投影缓存以及
 	// build/chats 两次解析同一频道。
 	return full, nil
+}
+
+// applyGiftsTabVisibilityToUserFull (раунд 71) — вкладка подарков
+// замороженного или удалённого аккаунта скрывается целиком: клиент гейтит
+// секцию/вкладку Gifts профиля на stargifts_count>0 (DrKLO ProfileActivity /
+// TDesktop data_user.cpp), поэтому счётчик не кодируется вовсе, а не
+// отдаётся с пустым списком — иначе страница подарков остаётся видимой, но
+// пустой. Список полученных подарков уже не отдаётся никому
+// (peerGiftsHiddenForOwner в payments.getSavedStarGifts); обои-подарок в
+// обоях чата сохраняется — тема чата живёт в userFull.theme, а не в gifts.
+// Оверлей выполняется после кэша проекции (как applyBotVerificationToUserFull):
+// заморозка включается и снимается без инвалидации per-viewer кэша.
+func (r *Router) applyGiftsTabVisibilityToUserFull(ctx context.Context, u domain.User, full *tg.UserFull) {
+	if full == nil || u.ID <= 0 {
+		return
+	}
+	hidden := u.Deleted
+	if !hidden && r.deps.AccountFreeze != nil {
+		if freeze, found, err := r.deps.AccountFreeze.AccountFreeze(ctx, u.ID); err == nil && found && freeze.Frozen {
+			hidden = true
+		}
+	}
+	if !hidden {
+		return
+	}
+	full.Flags2.Unset(8) // 8 — бит условного поля stargifts_count (tg.UserFull)
+	full.StargiftsCount = 0
 }
 
 // userFullPrivacyVisibility evaluates every privacy-controlled UserFull field

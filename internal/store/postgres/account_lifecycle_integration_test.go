@@ -287,3 +287,169 @@ func saveLifecycleTestAuthorization(t *testing.T, ctx context.Context, db *pgxpo
 	}
 	return id
 }
+
+// TestRestorableAccountDeletionPassesDeletionStateCheckPostgres (раунд 71) —
+// восстанавливающий tombstone (freeze_expiry / admin_delete с сохранённым
+// профилем) проходит users_deletion_state_check. До миграции 0221 UPDATE
+// нарушал CHECK-констрейнт (SQLSTATE 23514): констрейнт требовал полного
+// стирания профиля, раунд 70 сохранял имя/описание/Premium/emoji-статус.
+// Здесь же проверяется освобождение юзернейма из реестра peer_usernames
+// при username_banned=false и удержание занятого юзернейма при
+// username_banned=true, а также восстановление аккаунта.
+func TestRestorableAccountDeletionPassesDeletionStateCheckPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	nonce := time.Now().UnixNano()
+	users := NewUserStore(pool)
+	lifecycle := NewAccountLifecycleStore(pool)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Сценарий A: ручное удаление из панели, юзернейм освобождается.
+	deleted := createTestUser(t, ctx, users, fmt.Sprintf("15581%d", nonce), "Restore", "Me")
+	keeper := createTestUser(t, ctx, users, fmt.Sprintf("15582%d", nonce), "Keep", "Peer")
+	freezeDeleted := createTestUser(t, ctx, users, fmt.Sprintf("15583%d", nonce), "Frozen", "Me")
+	ids := []int64{deleted.ID, keeper.ID, freezeDeleted.ID}
+	username := fmt.Sprintf("restore_me_%d", nonce)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM peer_usernames WHERE peer_id = ANY($1)`, ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM custom_verifications WHERE peer_id = ANY($1)`, ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM account_deletion_notifications WHERE target_user_id = ANY($1) OR deleted_user_id = ANY($1)`, ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM account_restrictions WHERE user_id = ANY($1)`, ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1)`, ids)
+	})
+	if _, err := users.UpdateUsername(ctx, deleted.ID, username); err != nil {
+		t.Fatalf("set username: %v", err)
+	}
+	if _, err := users.UpdateProfile(ctx, deleted.ID, "Restore", "Me", "kept about"); err != nil {
+		t.Fatalf("set about: %v", err)
+	}
+	premiumUntil := now.Add(90 * 24 * time.Hour)
+	if _, err := pool.Exec(ctx, `UPDATE users SET premium_expires_at = $2, verified = true WHERE id = $1`, deleted.ID, premiumUntil); err != nil {
+		t.Fatalf("set premium/verified: %v", err)
+	}
+	if _, err := users.UpdateEmojiStatus(ctx, deleted.ID, domain.UserEmojiStatus{DocumentID: 5432588408832304885}); err != nil {
+		t.Fatalf("set emoji status: %v", err)
+	}
+
+	result, err := lifecycle.ExecuteOperatorAccountDeletion(ctx, deleted.ID, "panel delete", false, now)
+	if err != nil {
+		// До миграции 0221 здесь падало: violates check constraint
+		// users_deletion_state_check (SQLSTATE 23514).
+		t.Fatalf("restorable operator deletion: %v", err)
+	}
+	if !result.Changed || !result.User.Deleted {
+		t.Fatalf("deletion result changed=%v deleted=%v", result.Changed, result.User.Deleted)
+	}
+	// result.User — санитизированный tombstone (контракт userFromModel:
+	// DeletedTombstone), клиенту профиль удалённого не отдаётся. Сохранение
+	// профиля для восстановления проверяем на уровне строки users.
+	var (
+		dbFirstName, dbLastName, dbAbout, dbUsername, dbPhone  string
+		dbPremium                                              *time.Time
+		dbEmoji                                                int64
+		dbVerified, dbSupport, dbPhoneBanned, dbUsernameBanned bool
+	)
+	if err := pool.QueryRow(ctx, `SELECT first_name, last_name, about, username, phone,
+premium_expires_at, emoji_status_document_id, verified, support,
+phone_number_banned, username_banned
+FROM users WHERE id = $1`, deleted.ID).
+		Scan(&dbFirstName, &dbLastName, &dbAbout, &dbUsername, &dbPhone,
+			&dbPremium, &dbEmoji, &dbVerified, &dbSupport,
+			&dbPhoneBanned, &dbUsernameBanned); err != nil {
+		t.Fatalf("load tombstone row: %v", err)
+	}
+	// Профиль сохранён для восстановления.
+	if dbFirstName != "Restore" || dbLastName != "Me" || dbAbout != "kept about" {
+		t.Fatalf("profile lost on restorable deletion: first=%q last=%q about=%q", dbFirstName, dbLastName, dbAbout)
+	}
+	if dbPremium == nil || dbPremium.IsZero() || dbEmoji == 0 {
+		t.Fatalf("premium/emoji status lost on restorable deletion: premium=%v emoji=%d", dbPremium, dbEmoji)
+	}
+	// Метки сняты; номер и юзернейм стёрты из строки (флаги блокировки
+	// выключены), verified=false в строке.
+	if dbVerified || dbSupport {
+		t.Fatalf("verified/support kept in tombstone row: verified=%v support=%v", dbVerified, dbSupport)
+	}
+	if dbUsername != "" || dbPhone != "" {
+		t.Fatalf("username/phone not released in tombstone row: username=%q phone=%q", dbUsername, dbPhone)
+	}
+	if dbPhoneBanned || dbUsernameBanned {
+		t.Fatalf("unexpected ban flags on plain operator deletion: phone=%v username=%v", dbPhoneBanned, dbUsernameBanned)
+	}
+	available, err := users.CheckUsername(ctx, keeper.ID, username)
+	if err != nil || !available {
+		t.Fatalf("released username available=%v err=%v, want true", available, err)
+	}
+
+	restored, err := lifecycle.RestoreAccount(ctx, deleted.ID, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("restore account: %v", err)
+	}
+	if restored.Deleted || restored.FirstName != "Restore" || restored.About != "kept about" {
+		t.Fatalf("restored account = %+v", restored)
+	}
+	if restored.PremiumUntil == 0 || restored.EmojiStatusDocumentID == 0 {
+		t.Fatalf("restored premium/emoji = %d/%d, want preserved", restored.PremiumUntil, restored.EmojiStatusDocumentID)
+	}
+	if restored.Verified {
+		t.Fatal("restored account unexpectedly re-gains verified flag")
+	}
+	if banned, err := users.UsernameBanned(ctx, deleted.ID); err != nil || banned {
+		t.Fatalf("username_banned after restore = %v err=%v, want false", banned, err)
+	}
+	// Освобождённый при удалении юзернейм владелец может занять заново.
+	if _, err := users.UpdateUsername(ctx, deleted.ID, username); err != nil {
+		t.Fatalf("re-claim username after restore: %v", err)
+	}
+
+	// Сценарий B: удаление по истечении заморозки с заблокированным
+	// юзернеймом — юзернейм остаётся занятым, восстановление снимает флаг.
+	if _, err := users.UpdateUsername(ctx, freezeDeleted.ID, username+"frozen"); err != nil {
+		t.Fatalf("set frozen username: %v", err)
+	}
+	if err := users.SetUsernameBanned(ctx, freezeDeleted.ID, true); err != nil {
+		t.Fatalf("ban username: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO account_restrictions
+(user_id, frozen, reason, actor, command_id, frozen_since, frozen_until, reset_sessions, appeal_url)
+VALUES ($1, true, 'abuse', 'test', 'freeze-delete', $2, $3, true, 'https://example.test/appeal')`,
+		freezeDeleted.ID, now.Add(-time.Hour), now.Add(-time.Minute)); err != nil {
+		t.Fatalf("insert freeze restriction: %v", err)
+	}
+	frozenResult, err := lifecycle.ExecuteAccountDeletion(ctx, freezeDeleted.ID, domain.AccountDeletionFreezeExpiry, "", now)
+	if err != nil {
+		t.Fatalf("restorable freeze-expiry deletion: %v", err)
+	}
+	if !frozenResult.Changed || !frozenResult.User.Deleted {
+		t.Fatalf("freeze expiry result changed=%v deleted=%v", frozenResult.Changed, frozenResult.User.Deleted)
+	}
+	// Заблокированный юзернейм остаётся в строке users (флаг username_banned)
+	// и в реестре peer_usernames — открыть по нему аккаунт или занять
+	// заново нельзя. В result.User (санитизированный tombstone) юзернейм
+	// всегда пуст, поэтому удержание проверяем в строке.
+	var frozenRowUsername string
+	var frozenRowUsernameBanned bool
+	if err := pool.QueryRow(ctx, `SELECT username, username_banned FROM users WHERE id = $1`, freezeDeleted.ID).
+		Scan(&frozenRowUsername, &frozenRowUsernameBanned); err != nil {
+		t.Fatalf("load frozen tombstone row: %v", err)
+	}
+	if frozenRowUsername == "" {
+		t.Fatal("banned username wiped on deletion, want retained in users row")
+	}
+	if !frozenRowUsernameBanned {
+		t.Fatal("username_banned flag cleared on deletion, want retained")
+	}
+	occupied, err := users.CheckUsername(ctx, keeper.ID, username+"frozen")
+	if err != nil || occupied {
+		t.Fatalf("banned username occupied=%v err=%v, want true", !occupied, err)
+	}
+	if _, err := lifecycle.RestoreAccount(ctx, freezeDeleted.ID, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("restore frozen account: %v", err)
+	}
+	if banned, err := users.UsernameBanned(ctx, freezeDeleted.ID); err != nil || banned {
+		t.Fatalf("username_banned after frozen restore = %v err=%v, want false", banned, err)
+	}
+	if restoredFrozen, found, err := users.ByUsername(ctx, username+"frozen"); err != nil || !found || restoredFrozen.ID != freezeDeleted.ID {
+		t.Fatalf("banned username owner after restore = %+v found=%v err=%v", restoredFrozen, found, err)
+	}
+}
